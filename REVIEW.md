@@ -51,7 +51,10 @@ The recording itself is raw and unaffected by any of the bugs below. Fixing the 
 | 12 | `from=` / `until=` options added to `EvaluateAlerts` for choosing settings on one period and reporting on another. Main results stay on the PLAN.md parameters. |
 | 15 | Partly done: CSVs are written by `EvaluateAlerts`. **To do:** Linux/macOS commands in the report; cleaning counts. |
 | 16 | Done: `ProgressLog` only writes for local output folders; redundant arming line removed. |
-| 9, 13, 14 | **To do:** replay = live and 1 vs 60 files-per-batch diffs; the late-data test (snapshots 10–30 min behind); read and quote the Citi Bike license. |
+| 14 | Done. B's recollection was right: clause (b) forbids publishing the data "as a stand-alone dataset" but allows it "as source material" in non-commercial analyses and reports. PLAN.md updated: the recording ships only with the project, plus a no-affiliation note (clauses g/h). |
+| 9, 13 | Done: `tests/streaming-tests.ps1` (batch size 1 vs 60, replay vs live, crash and restart, late snapshots 20 and 5 min behind). The first run failed 3 of 4 tests and exposed a new bug: de-duplicating unchanged reports across snapshots kept an arbitrary copy per batch, so results depended on batch boundaries, and quiet stations accepted late readings. Fixed by de-duplicating only repeats of the same snapshot; all 4 tests now pass (`results/streaming-tests.txt`). |
+
+**Added after the review (user request, ~4:30 pm): cause of each change.** Every change is labeled `riders`, `van_refill`, `van_pickup`, `reactivated`, `disabled` or `large_other` from the change in free docks and disabled bikes in the same minute (`refillMin = 5`, recorded in PLAN.md before evening results). This replaces review item 4's "drop of 5+ bikes" proxy: in the first 89 minutes, 73 of 86 such jumps were reactivations, not vans. The evaluator now scores rider-caused empty-outs separately, counts rescued alerts, measures how long stations stay empty, and tallies changes by cause.
 
 Also fixed while testing: Spark 4 runs with ANSI SQL on by default, so a division by zero (a rule with no alerts yet) failed the evaluation. All ratios now use `try_divide`. That's a first-hand note for the experience section.
 

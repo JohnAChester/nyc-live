@@ -1,0 +1,34 @@
+Streaming tests, 2026-12-04 17:20
+Frozen input: 154 snapshots, status-20261204T194432Z.jsonl.gz to status-20261204T221640Z.jsonl.gz (last snapshot event time 2026-12-04T17:16:28)
+
+Test 1: 1 file per batch vs 60 files per batch
+  batches: 155 vs 4
+  A: out\tests\fpb1 -> 45252 events
+  B: out\tests\fpb60 -> 45252 events
+  Only in A: 0, only in B: 0
+  RESULT: IDENTICAL
+
+Test 2: replay vs the live run (events up to the last frozen snapshot)
+  A: out\tests\fpb1 -> 45252 events
+  B: out\live -> 45252 events
+  (events up to 2026-12-04 17:16:28.0)
+  Only in A: 0, only in B: 0
+  RESULT: IDENTICAL
+
+Test 3: kill the replay after 10 batches, restart from the checkpoint
+  killed after batch 9 (process tree force-killed mid-run)
+  restart resumed at batch 10, finished at batch 154
+  A: out\tests\fpb1 -> 45252 events
+  B: out\tests\crash -> 45252 events
+  Only in A: 0, only in B: 0
+  RESULT: IDENTICAL
+
+Test 4: two late snapshots added after the newest (20 min and 5 min in the past, all bikes 0)
+  status-20261204T221740Z.jsonl.gz: feed time 20 min behind the newest snapshot (status-20261204T221640Z.jsonl.gz)
+  status-20261204T221840Z.jsonl.gz: feed time 5 min behind the newest snapshot (status-20261204T221640Z.jsonl.gz)
+  batch 154: 2435 rows in, 2435 dropped by the watermark
+  batch 155: 2435 rows in, 0 dropped by the watermark
+  A: out\tests\fpb1 -> 45252 events
+  B: out\tests\late -> 45252 events
+  Only in A: 0, only in B: 0
+  RESULT: IDENTICAL

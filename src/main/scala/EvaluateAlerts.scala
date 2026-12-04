@@ -12,12 +12,21 @@
 //   lead time  minutes from the alert to the empty-out, for hits
 //
 // Every rule ("drain_rate" and the "low_count" baseline) is scored the same way, against
-// three sets of empty-outs:
-//   all                 every empty-out
-//   excl_truck_drops    without empty-outs reached by one drop of `truckDrop`+ bikes
-//                       (a rebalancing truck or maintenance, not riders)
-//   excl_truck_quiet    also without stations that had fewer than 3 readings in the fit
-//                       window (no rate could be fitted, so no drain alert was possible)
+// three sets of empty-outs, by the cause StationAlerts gave the last drop (ChangeCause):
+//   all                    every empty-out
+//   rider_caused           only empty-outs whose last drop was riders (not bikes becoming
+//                          disabled, not a van pickup): the demand the rules try to foresee
+//   rider_caused_active    also without quiet stations: fewer than 3 distinct station reports
+//                          in the fit window, so the fitted rate had little to go on
+//
+// Refills:
+//   rescued alert   an alert that didn't come true, but a van refilled the station (van_refill)
+//                   within horizonMin: a crew acted. Counted separately, never added into
+//                   precision (precision_counting_rescues shows what it would be).
+//   back in service an alert that didn't come true, with no van refill, but disabled bikes came
+//                   back into service (reactivated) within horizonMin. Context only: these status
+//                   flips are frequent and mostly unrelated to the alert.
+//   time empty      minutes from an empty-out to the station's next bike, and what brought it
 //
 // Scored period: from the first snapshot + warmupMin (stations need history) to the last
 // snapshot, optionally narrowed with from=/until= (to choose settings on one period and
@@ -27,11 +36,11 @@
 //
 // Usage:
 //   spark-submit --class EvaluateAlerts --master local[*] <jar> <out dir> <results dir> \
-//       [horizonMin=20] [warmupMin=20] [rearm=4] [truckDrop=5] \
+//       [horizonMin=20] [warmupMin=20] [rearm=4] \
 //       [from=2026-12-04T17:00] [until=2026-12-04T21:00]          (NYC local time)
 // Reads <out dir>/events and <out dir>/citywide (written by StationAlerts).
 // Writes to <results dir>: summary.csv, by_hour.csv, by_bikes_at_alert.csv, overlap.csv,
-//   hits.csv, alerts.csv, citywide.csv, recording.txt
+//   empty_durations.csv, changes_by_cause.csv, hits.csv, alerts.csv, citywide.csv, recording.txt
 
 import java.io.{File, PrintWriter}
 import java.sql.Timestamp
@@ -39,8 +48,10 @@ import java.sql.Timestamp
 import org.apache.spark.sql.{Column, DataFrame, SparkSession}
 import org.apache.spark.sql.functions._
 
-case class Change(station_id: String, time: Timestamp, bikes: Int, delta: Int, readings_in_window: Int)
-case class EmptyOut(station_id: String, empty_time: Timestamp, truck: Boolean, quiet: Boolean)
+case class Change(station_id: String, time: Timestamp, bikes: Int, delta: Int, reports_in_window: Int, cause: String)
+case class EmptyOut(
+    station_id: String, empty_time: Timestamp, cause: String, quiet: Boolean,
+    recovered_time: Option[Timestamp], recovered_by: Option[String])
 
 object EvaluateAlerts {
   def main(args: Array[String]): Unit = {
@@ -52,12 +63,11 @@ object EvaluateAlerts {
     // key=value, or key value (Windows cmd splits arguments at "=")
     val opts = args.drop(2).mkString(" ").replace("=", " ").split("\\s+").filter(_.nonEmpty)
       .grouped(2).collect { case Array(k, v) => k -> v }.toMap
-    val known = Set("horizonMin", "warmupMin", "rearm", "truckDrop", "from", "until")
+    val known = Set("horizonMin", "warmupMin", "rearm", "from", "until")
     opts.keys.filterNot(known).foreach(k => throw new IllegalArgumentException(s"Unknown parameter: $k"))
     val horizonMin = opts.get("horizonMin").map(_.toDouble).getOrElse(20.0)
     val warmupMin = opts.get("warmupMin").map(_.toDouble).getOrElse(20.0)
     val rearm = opts.get("rearm").map(_.toInt).getOrElse(4)
-    val truckDrop = opts.get("truckDrop").map(_.toInt).getOrElse(5)
 
     val spark = SparkSession.builder()
       .appName("Citi Bike Alert Evaluation")
@@ -83,20 +93,33 @@ object EvaluateAlerts {
 
     // ---- Ground truth: empty-out episodes ----
     val emptyOuts = events.filter(col("kind") === "change")
-      .select("station_id", "time", "bikes", "delta", "readings_in_window").as[Change]
+      .select("station_id", "time", "bikes", "delta", "reports_in_window", "cause").as[Change]
       .groupByKey(_.station_id)
       .flatMapGroups { (_, changes) =>
         var armed = true
-        changes.toVector.sortBy(_.time.getTime).flatMap { c =>
+        val found = scala.collection.mutable.ArrayBuffer.empty[EmptyOut]
+        var open = -1 // index of an empty-out still waiting for its next bike
+        for (c <- changes.toVector.sortBy(_.time.getTime)) {
           val before = c.bikes - c.delta
+          if (open >= 0 && c.bikes > 0) {
+            found(open) = found(open).copy(recovered_time = Some(c.time), recovered_by = Some(c.cause))
+            open = -1
+          }
           if (c.bikes >= rearm) armed = true
-          if (armed && c.bikes == 0 && before > 0) {
+          if (c.bikes == 0 && before > 0 && armed) {
             armed = false
-            Some(EmptyOut(c.station_id, c.time, truck = -c.delta >= truckDrop, quiet = c.readings_in_window < 3))
-          } else None
+            found += EmptyOut(c.station_id, c.time, c.cause, quiet = c.reports_in_window < 3, None, None)
+            open = found.size - 1
+          }
         }
+        found.iterator
       }
       .toDF().cache()
+
+    // Bikes added other than by riders: van refills and disabled bikes put back into service
+    val operatorAdds = events
+      .filter(col("kind") === "change" && col("cause").isin("van_refill", "reactivated"))
+      .select(col("station_id"), col("time").as("add_time"), col("cause").as("add_cause"))
 
     val allAlerts = events.filter(col("kind") === "alert")
       .select(col("rule"), col("station_id"), col("name"), col("time").as("alert_time"),
@@ -105,6 +128,17 @@ object EvaluateAlerts {
     val scoredAlerts = allAlerts.filter(col("alert_time") >= scoreFrom && col("alert_time") <= alertsUntil)
     val rules = Seq("drain_rate", "low_count").toDF("rule") // scored even if a rule never fired
     val secs = (c: String) => unix_timestamp(col(c))
+
+    /** For each scored alert: the first van refill, and the first reactivation, within the horizon. */
+    val refillAfterAlert = scoredAlerts.as("a")
+      .join(operatorAdds.as("o"),
+        col("a.station_id") === col("o.station_id") &&
+          secs("o.add_time") > secs("a.alert_time") &&
+          secs("o.add_time") <= secs("a.alert_time") + horizonSec)
+      .groupBy(col("a.rule"), col("a.station_id"), col("a.alert_time"))
+      .agg(min(when(col("o.add_cause") === "van_refill", col("o.add_time"))).as("refill_time"),
+        min(when(col("o.add_cause") === "reactivated", col("o.add_time"))).as("reactivated_time"))
+      .cache()
 
     /** Each scored alert with its first empty-out within the horizon (null if none). */
     def alertOutcomes(empties: DataFrame): DataFrame = scoredAlerts.as("a")
@@ -118,6 +152,9 @@ object EvaluateAlerts {
       .agg(min(col("e.empty_time")).as("empty_time"))
       .withColumn("hit", col("empty_time").isNotNull)
       .withColumn("lead_min", (secs("empty_time") - secs("alert_time")) / 60.0)
+      .join(refillAfterAlert, Seq("rule", "station_id", "alert_time"), "left")
+      .withColumn("rescued", !col("hit") && col("refill_time").isNotNull)
+      .withColumn("back_in_service", !col("hit") && col("refill_time").isNull && col("reactivated_time").isNotNull)
 
     /** Each scored empty-out and rule, with the earliest alert of that rule in the horizon before. */
     def emptyOutcomes(empties: DataFrame): DataFrame = empties
@@ -138,11 +175,14 @@ object EvaluateAlerts {
         count(lit(1)).as("alerts"),
         sum(col("hit").cast("int")).as("hits"),
         expr("percentile(lead_min, array(0.25, 0.5, 0.75))").as("lead_q"),
-        avg(when(col("hit"), (col("lead_min") >= 10).cast("int"))).as("hits_with_10min_warning"))
+        avg(when(col("hit"), (col("lead_min") >= 10).cast("int"))).as("hits_with_10min_warning"),
+        sum(col("rescued").cast("int")).as("rescued_by_refill"),
+        sum(col("back_in_service").cast("int")).as("back_in_service_no_empty"))
       val e = emptyOutcomes(empties).groupBy("rule").agg(
         count(lit(1)).as("empty_outs"),
         sum(col("caught").cast("int")).as("caught"))
-      rules.join(a, Seq("rule"), "left").join(e, Seq("rule"), "left").na.fill(0, Seq("alerts", "hits", "empty_outs", "caught"))
+      rules.join(a, Seq("rule"), "left").join(e, Seq("rule"), "left")
+        .na.fill(0, Seq("alerts", "hits", "empty_outs", "caught", "rescued_by_refill", "back_in_service_no_empty"))
         .select(
           lit(label).as("empty_outs_counted"), col("rule"), col("alerts"), col("hits"),
           round(try_divide(col("hits"), col("alerts")), 3).as("precision"),
@@ -156,13 +196,16 @@ object EvaluateAlerts {
           round(col("lead_q")(0), 1).as("lead_p25_min"),
           round(col("lead_q")(1), 1).as("lead_median_min"),
           round(col("lead_q")(2), 1).as("lead_p75_min"),
-          round(col("hits_with_10min_warning"), 3).as("hits_with_10min_warning"))
+          round(col("hits_with_10min_warning"), 3).as("hits_with_10min_warning"),
+          col("rescued_by_refill"),
+          round(try_divide(col("hits") + col("rescued_by_refill"), col("alerts")), 3).as("precision_counting_rescues"),
+          col("back_in_service_no_empty"))
     }
 
     val sets = Seq(
       "all" -> emptyOuts,
-      "excl_truck_drops" -> emptyOuts.filter(!col("truck")),
-      "excl_truck_quiet" -> emptyOuts.filter(!col("truck") && !col("quiet")))
+      "rider_caused" -> emptyOuts.filter(col("cause") === "riders"),
+      "rider_caused_active" -> emptyOuts.filter(col("cause") === "riders" && !col("quiet")))
     val summary = sets.map { case (label, df) => summarize(label, df) }.reduce(_ unionByName _)
 
     // The rest uses all empty-outs
@@ -215,6 +258,26 @@ object EvaluateAlerts {
         round(col("minutes_to_empty"), 1).as("minutes_to_empty"))
       .orderBy("alert_time", "rule", "station_id")
 
+    // How long scored empty-outs lasted, by what ended them (null = still empty at the end)
+    val emptyDurations = emptyOuts
+      .filter(col("empty_time") >= scoreFrom && col("empty_time") <= scoreUntil)
+      .withColumn("minutes_empty", (secs("recovered_time") - secs("empty_time")) / 60.0)
+      .withColumn("ended_by", coalesce(col("recovered_by"), lit("still empty at end")))
+      .groupBy("cause", "ended_by")
+      .agg(count(lit(1)).as("empty_outs"),
+        round(expr("percentile(minutes_empty, 0.5)"), 1).as("median_minutes_empty"),
+        round(expr("percentile(minutes_empty, 0.9)"), 1).as("p90_minutes_empty"))
+      .withColumnRenamed("cause", "emptied_by")
+      .orderBy(col("emptied_by"), col("empty_outs").desc)
+
+    // Every change in the recording by likely cause and hour: how many, and bikes moved
+    val changesByCause = events.filter(col("kind") === "change")
+      .groupBy(hour(col("time")).as("hour"), col("cause"))
+      .agg(count(lit(1)).as("changes"),
+        sum(when(col("delta") > 0, col("delta")).otherwise(0)).as("bikes_added"),
+        sum(when(col("delta") < 0, -col("delta")).otherwise(0)).as("bikes_removed"))
+      .orderBy("hour", "cause")
+
     // Citywide windows; drop windows that start before the first snapshot (partial)
     val citywideDir = new File(s"$outDir/citywide")
     val citywide =
@@ -222,22 +285,26 @@ object EvaluateAlerts {
         .filter(col("window_start") >= start).orderBy("window_start"))
       else None
 
-    val counts = emptyOuts.agg(count(lit(1)), sum(col("truck").cast("int")), sum(col("quiet").cast("int"))).head()
+    def tally(df: DataFrame, c: String) =
+      df.groupBy(c).count().collect().map(r => s"${r.get(0)}=${r.getLong(1)}").sorted.mkString(", ")
     val recording = Seq(
       s"Events: $outDir/events",
       s"Snapshots from $start to $end (America/New_York)",
       s"Scored: empty-outs $scoreFrom to $scoreUntil; alerts (precision) $scoreFrom to $alertsUntil",
-      s"Parameters: horizonMin=$horizonMin warmupMin=$warmupMin rearm=$rearm truckDrop=$truckDrop",
+      s"Parameters: horizonMin=$horizonMin warmupMin=$warmupMin rearm=$rearm",
       s"Stations with events: ${events.select("station_id").distinct().count()}",
       s"Bike-count changes: ${events.filter(col("kind") === "change").count()}",
-      s"Empty-out episodes (whole recording): ${counts.getLong(0)}, of which one-drop >= $truckDrop bikes: " +
-        s"${Option(counts.get(1)).getOrElse(0)}, quiet station: ${Option(counts.get(2)).getOrElse(0)}",
+      s"Changes by cause (whole recording): ${tally(events.filter(col("kind") === "change"), "cause")}",
+      s"Empty-out episodes (whole recording): ${emptyOuts.count()}; by cause of the last drop: " +
+        s"${tally(emptyOuts, "cause")}; quiet stations: ${emptyOuts.filter(col("quiet")).count()}",
       s"Alerts (whole recording): ${allAlerts.groupBy("rule").count().collect().map(r => s"${r.getString(0)}=${r.getLong(1)}").sorted.mkString(", ")}")
 
     new File(resultsDir).mkdirs()
     writeCsv(summary, s"$resultsDir/summary.csv")
     writeCsv(byHour, s"$resultsDir/by_hour.csv")
     writeCsv(byBikes, s"$resultsDir/by_bikes_at_alert.csv")
+    writeCsv(emptyDurations, s"$resultsDir/empty_durations.csv")
+    writeCsv(changesByCause, s"$resultsDir/changes_by_cause.csv")
     writeCsv(overlap, s"$resultsDir/overlap.csv")
     writeCsv(hits, s"$resultsDir/hits.csv")
     writeCsv(alertsCsv, s"$resultsDir/alerts.csv")

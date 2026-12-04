@@ -7,12 +7,13 @@
 // one file per fetch of the GBFS station_status feed (every 60 s).
 //
 // Two streaming queries:
-//   1. events:   snapshots -> clean -> drop repeated station reports (watermark) ->
+//   1. events:   snapshots -> clean -> drop late/duplicate snapshots (watermark) ->
 //                per-station state (transformWithState) -> join station names/locations
 //                -> out/events (Parquet). Each event is either a "change" (a station's
 //                bike count changed) or an "alert" (rule "drain_rate" or "low_count").
 //   2. citywide: reads out/events as a stream -> net bikes removed and added across the
-//                city in 15-minute windows sliding every 5 minutes -> out/citywide (Parquet).
+//                city, split by likely cause (riders, vans, bikes disabled/reactivated),
+//                in 15-minute windows sliding every 5 minutes -> out/citywide (Parquet).
 //
 // Event time is the snapshot's time (the feed's last_updated), not the station's
 // last_reported: the feed often changes a station's bike count without changing its
@@ -28,7 +29,7 @@
 //   spark-submit --class StationAlerts --master local[*] <jar> \
 //       <replay|live> <status dir> <station_information.json> <out dir> [key=value ...]
 //   Parameters (defaults): windowMin=15 horizonMin=20 rearm=4 low=2 minReadings=3
-//                          minSpanMin=5 watermarkMin=10 maxStaleMin=30
+//                          minSpanMin=5 watermarkMin=10 maxStaleMin=30 refillMin=5
 //                          filesPerBatch=1 (replay) / 60 (live: lets it catch up on a backlog)
 
 import java.sql.Timestamp
@@ -40,7 +41,8 @@ import org.apache.spark.sql.types._
 
 /** One station in one snapshot: snapshot time, the station's own report time, what it had. */
 case class Reading(
-    station_id: String, time: Timestamp, reported: Timestamp, bikes: Int, ebikes: Int, docks: Int)
+    station_id: String, time: Timestamp, reported: Timestamp,
+    bikes: Int, ebikes: Int, docks: Int, disabled: Int)
 
 /** Output of the per-station state: a bike-count change or an alert. */
 case class StationEvent(
@@ -52,8 +54,33 @@ case class StationEvent(
     delta: Int,              // change since the previous report (changes; 0 for alerts)
     drain_per_min: Double,   // fitted drain rate over the window, bikes/minute (+ = emptying)
     minutes_to_empty: Double,// bikes / drain rate; -1 if not draining
-    readings_in_window: Int  // station readings in the fit window, including this one
+    reports_in_window: Int,  // distinct station reports (last_reported) in the fit window
+    delta_docks: Int,        // change in free docks over the same step (changes; 0 for alerts)
+    delta_disabled: Int,     // change in disabled bikes over the same step (changes; 0 for alerts)
+    cause: String            // changes: likely cause, see ChangeCause; alerts: ""
 )
+
+/**
+ * Likely cause of a change in bikes available, from what else changed in the same step:
+ *   reactivated   bikes up, disabled bikes down by at least half as many (repair, battery swap)
+ *   disabled      bikes down, disabled bikes up by at least half as many
+ *   van_refill    bikes up by refillMin+, free docks down by at least half as many
+ *   van_pickup    bikes down by refillMin+, free docks up by at least half as many
+ *   large_other   bikes up or down by refillMin+, neither of the above
+ *   riders        any smaller change: rider pickups and returns (docked or not)
+ */
+object ChangeCause {
+  def apply(delta: Int, deltaDocks: Int, deltaDisabled: Int, refillMin: Int): String = {
+    val n = math.abs(delta)
+    val half = (n + 1) / 2
+    if (delta > 0 && -deltaDisabled >= half) "reactivated"
+    else if (delta < 0 && deltaDisabled >= half) "disabled"
+    else if (n >= refillMin && delta > 0 && -deltaDocks >= half) "van_refill"
+    else if (n >= refillMin && delta < 0 && deltaDocks >= half) "van_pickup"
+    else if (n >= refillMin) "large_other"
+    else "riders"
+  }
+}
 
 /** Which alert rules may fire again (each re-arms once the station has `rearm` bikes). */
 case class Armed(drain: Boolean, low: Boolean)
@@ -63,11 +90,12 @@ case class Params(
     horizonMin: Double = 20, // alert if projected to empty within this many minutes
     rearm: Int = 4,          // a rule can fire again once the station has this many bikes
     low: Int = 2,            // baseline rule: alert at this many bikes or fewer
-    minReadings: Int = 3,    // need at least this many reports in the window to fit a rate
+    minReadings: Int = 3,    // need at least this many readings (snapshots) in the window to fit a rate
     minSpanMin: Int = 5,     // ...covering at least this many minutes
     watermarkMin: Int = 10,  // snapshots this far behind the newest are dropped as late
     maxStaleMin: Int = 30,   // ignore stations whose report is this much older than the fetch
-    filesPerBatch: Int = 0   // snapshot files per micro-batch; 0 = 1 in replay, 60 in live
+    filesPerBatch: Int = 0,  // snapshot files per micro-batch; 0 = 1 in replay, 60 in live
+    refillMin: Int = 5       // a change of this many bikes in one step can be a van (ChangeCause)
 )
 
 object Params {
@@ -93,6 +121,7 @@ object Params {
       case Array("watermarkMin", v)  => p.copy(watermarkMin = v.toInt)
       case Array("maxStaleMin", v)   => p.copy(maxStaleMin = v.toInt)
       case Array("filesPerBatch", v) => p.copy(filesPerBatch = v.toInt)
+      case Array("refillMin", v)     => p.copy(refillMin = v.toInt)
       case _ => throw new IllegalArgumentException(s"Unknown parameter: $kv")
     }
   }
@@ -131,10 +160,14 @@ class StationTracker(p: Params) extends StatefulProcessor[String, Reading, Stati
         val drain = drainPerMinute(hist)
         val toEmpty = if (drain > 0) r.bikes / drain else -1.0
 
-        val n = hist.size
+        val n = hist.map(_.reported.getTime).distinct.size
         // Compare with the previous reading even if it has aged out of the fit window
-        if (prev.isDefined && delta != 0)
-          out += StationEvent("change", "", stationId, r.time, r.bikes, delta, drain, toEmpty, n)
+        if (prev.isDefined && delta != 0) {
+          val dDocks = r.docks - prev.get.docks
+          val dDisabled = r.disabled - prev.get.disabled
+          out += StationEvent("change", "", stationId, r.time, r.bikes, delta, drain, toEmpty, n,
+            dDocks, dDisabled, ChangeCause(delta, dDocks, dDisabled, p.refillMin))
+        }
 
         // First report for a station: arm only if it starts well stocked, so stations
         // that are already low when recording starts don't all alert at once.
@@ -142,11 +175,11 @@ class StationTracker(p: Params) extends StatefulProcessor[String, Reading, Stati
                 else arm.getOrElse(Armed(drain = false, low = false))
 
         if (a.drain && r.bikes >= 1 && drain > 0 && toEmpty <= p.horizonMin) {
-          out += StationEvent("alert", "drain_rate", stationId, r.time, r.bikes, 0, drain, toEmpty, n)
+          out += StationEvent("alert", "drain_rate", stationId, r.time, r.bikes, 0, drain, toEmpty, n, 0, 0, "")
           a = a.copy(drain = false)
         }
         if (a.low && r.bikes >= 1 && r.bikes <= p.low) {
-          out += StationEvent("alert", "low_count", stationId, r.time, r.bikes, 0, drain, toEmpty, n)
+          out += StationEvent("alert", "low_count", stationId, r.time, r.bikes, 0, drain, toEmpty, n, 0, 0, "")
           a = a.copy(low = false)
         }
         arm = Some(a)
@@ -242,11 +275,15 @@ object StationAlerts {
         timestamp_seconds(col("last_reported")).as("reported"),
         col("num_bikes_available").as("bikes"),
         col("num_ebikes_available").as("ebikes"),
-        col("num_docks_available").as("docks"))
-      // A station that hasn't reported again shows up unchanged in every snapshot: keep its
-      // first appearance, drop exact repeats (same report time and same counts)
+        col("num_docks_available").as("docks"),
+        col("num_bikes_disabled").as("disabled"))
+      // Each station appears once per snapshot. Drop a reading only if the same snapshot is
+      // seen twice (e.g. a copied file). Not repeats of unchanged reports across snapshots:
+      // which copy a batch keeps would depend on batch boundaries (found by streaming test 1),
+      // and the per-station state needs every snapshot to know how recent it is (test 4).
+      // The watermark drops whole snapshots that arrive more than watermarkMin late.
       .withWatermark("time", s"${p.watermarkMin} minutes")
-      .dropDuplicatesWithinWatermark("station_id", "reported", "bikes", "ebikes", "docks")
+      .dropDuplicatesWithinWatermark("station_id", "time")
       .as[Reading]
 
     val events = readings
@@ -275,9 +312,17 @@ object StationAlerts {
         // back within a minute cancel) and includes rebalancing trucks
         sum(when(col("delta") < 0, -col("delta")).otherwise(0)).as("net_bikes_removed"),
         sum(when(col("delta") > 0, col("delta")).otherwise(0)).as("net_bikes_added"),
+        sum(when(col("cause") === "riders" && col("delta") < 0, -col("delta")).otherwise(0)).as("rider_bikes_removed"),
+        sum(when(col("cause") === "riders" && col("delta") > 0, col("delta")).otherwise(0)).as("rider_bikes_added"),
+        sum(when(col("cause") === "van_refill", col("delta")).otherwise(0)).as("van_bikes_added"),
+        sum(when(col("cause") === "van_pickup", -col("delta")).otherwise(0)).as("van_bikes_removed"),
+        sum(when(col("cause") === "reactivated", col("delta")).otherwise(0)).as("bikes_reactivated"),
+        sum(when(col("cause") === "disabled", -col("delta")).otherwise(0)).as("bikes_disabled"),
         count(lit(1)).as("station_changes"))
       .select(col("window.start").as("window_start"), col("window.end").as("window_end"),
-        col("net_bikes_removed"), col("net_bikes_added"), col("station_changes"))
+        col("net_bikes_removed"), col("net_bikes_added"), col("rider_bikes_removed"),
+        col("rider_bikes_added"), col("van_bikes_added"), col("van_bikes_removed"),
+        col("bikes_reactivated"), col("bikes_disabled"), col("station_changes"))
       .writeStream
       .queryName("citywide")
       .format("parquet")

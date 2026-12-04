@@ -45,22 +45,26 @@ Citi Bike stations run empty (no bikes to rent) or full (no docks to return to).
 
 Checked 12/4/2026: 2,519 stations, feed 5 s old when fetched, half of the stations had reported within the last 57 s.
 
-**Permission:** Citi Bike's data license agreement allows non-commercial use, analysis and redistribution of its data. Confirm the current wording on citibikenyc.com and quote the relevant clause in the report.
+**Permission (checked 12/4/2026, https://citibikenyc.com/data-sharing-policy):** the Citi Bike Data License Agreement (Lyft Bikes and Scooters, LLC) grants a license to access, analyze, copy, modify and distribute the data "for any lawful purpose". Two limits apply to us:
+- **(b)** the data may not be published or distributed "as a stand-alone dataset", but may be included "as source material ... in analyses, reports, or studies published or distributed for non-commercial purposes".
+- **(g)/(h)** we may not state or imply that Citi Bike, Lyft or Citigroup endorses or is affiliated with the project, or use their logos.
+
+We access the data only through the public GBFS feed, the interface Citi Bike provides (clause (c)). The report quotes clause (b) and says it is not affiliated with or endorsed by Citi Bike.
 
 **Recording (we make the dataset):** Citi Bike publishes no history of station status, so we record it ourselves.
 
 `recorder/record_gbfs.py` (Python 3, standard library only):
 - Every 60 s, fetch `station_status.json`.
 - Keep only the fields we use: `station_id`, `num_bikes_available`, `num_ebikes_available`, `num_docks_available`, `is_installed`, `is_renting`, `is_returning`, `last_reported`, plus `fetched_at` (when we fetched it).
-- Write one JSON-lines file per fetch, named by fetch time: `data/status/2026-12-04/status-20261204T171500Z.jsonl`. Write to a temporary name and rename it when complete, so Spark never reads a half-written file.
+- Write one gzipped JSON-lines file per fetch, named by fetch time: `data/status/status-20261204T194432Z.jsonl.gz`. Write it under a name starting with "." and rename it when complete, so Spark never reads a half-written file. Skip a fetch whose feed `last_updated` is unchanged.
 - Log failures and keep going. Gaps are recorded in a log the report can cite.
-- Size: about 2,500 rows × ~150 bytes ≈ 375 KB per minute, about 0.5 GB per day before compression, about 50 MB gzipped.
+- Size (measured): about 62 KB per gzipped snapshot, so about 90 MB per day.
 
 Where it runs: on the laptop by default. It can run on the always-on Lightsail box instead (a few MB of memory, no effect on Lumbr), so recording continues if the laptop sleeps.
 
 **Target recording window:** start by early afternoon 12/4 and record through at least 9 pm, covering the 5–7 pm evening rush. Keep it running overnight and through Monday 12/7's rush if possible, for a second weekday to test on.
 
-**Published dataset:** the recording, compressed, committed to the repo if small enough (otherwise a link), plus `station_information.json` as fetched, with its date.
+**Published dataset:** the recording is shared only as source material for this non-commercial report: in the project repo (or a release attached to it) together with the code and report, never as a separate dataset. Also published: `station_information.json` as fetched, with its date, and `MANIFEST.txt` (file count, gaps, SHA-256 per file).
 
 ## 4. Analysis: the Streaming job (`src/main/scala/StationAlerts.scala`)
 
@@ -95,6 +99,24 @@ After a replay, check the alerts against what actually happened in the recorded 
 - **Breakdown:** by hour of day, to show whether it does better at rush hour.
 
 Also report: number of stations, readings, empty-outs, and alerts in the recording.
+
+**Causes of changes and refills (added 12/4/2026 ~4:30 pm, before any evening results).** Each change in a station's bike count is labeled by what else changed in the same minute (`refillMin = 5`):
+
+| Cause | Bikes available | Other fields |
+|---|---|---|
+| `reactivated` | up | disabled bikes down by at least half as many |
+| `disabled` | down | disabled bikes up by at least half as many |
+| `van_refill` | up by `refillMin`+ | free docks down by at least half as many |
+| `van_pickup` | down by `refillMin`+ | free docks up by at least half as many |
+| `large_other` | up or down by `refillMin`+ | neither of the above |
+| `riders` | anything smaller | (rider pickups and returns, docked or not) |
+
+Uses:
+- The main scoring is repeated on **rider-caused empty-outs** only (cause `riders`): a station emptied because its bikes were disabled, or by a van, is not a demand problem the rule can foresee.
+- **Rescued alerts:** an alert that didn't come true, but where a **van refill** followed within 20 minutes. A crew acted, so it isn't plainly a false alarm. Reported separately, never added into the headline precision. Reactivations in that time are counted separately as context only (changed ~5 pm: reactivations turned out to be frequent status flips, about 1,200 in 2.5 hours, versus 7 van refills).
+- **Time stations stay empty,** and what ended it (riders, refill, reactivation).
+- **Refills per hour** and bikes moved by vans vs riders, citywide (also in the streaming window query).
+- Later check: December 2026 trip data (published early January) shows which increases trips can't explain.
 
 **Tests of the tool itself** (results go in the experience section):
 - **Replay = live:** the alerts from the live run on 12/4 match a replay of the same recording.
