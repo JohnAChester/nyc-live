@@ -1,0 +1,229 @@
+# NYC Live: Plan
+
+John Chester | Planned 12/4/2026
+
+A live view of NYC transit problems, built in three phases. Phase 1 is the CISC 5950 Big Data Computing practical project (presentation 12/9/2026) and stands on its own. Phases 2 and 3 build on it afterwards.
+
+| Phase | What | When | Done means |
+|---|---|---|---|
+| **1. Citi Bike early warning** (course project) | Spark Structured Streaming predicts which stations will run empty in the next 20 minutes, from a recording of the live feed | 12/4 (today) | Report in `README.md`, results reproduced by replay |
+| **2. Subway delays + bikes** | Detect subway disruptions as they form, check against MTA alerts, and measure their effect on nearby bike docks | After 12/9 | Detector scored against MTA alerts; disruption → dock-drain effect measured |
+| **3. Personal site** | The hero map shows live disruptions and draining docks | After phase 2 | Live overlay on the deployed site, with a graceful fallback |
+
+Phases 2 and 3 are summarized at the end of this file. Sections 1–9 are phase 1.
+
+# Phase 1: Early Warning for Empty Citi Bike Stations
+
+## The assignment, and where each part is covered
+
+| Requirement | How this project meets it | Section |
+|---|---|---|
+| Choose one Spark tool | **Spark Structured Streaming** (Spark 4.3.0, Scala 2.13) | 1 |
+| A use case of the type the tool is for, with a dataset that has no permission issues | Warn rebalancing crews about stations about to run out of bikes, from the live Citi Bike GBFS feed, recorded by us | 2, 3 |
+| Complete analysis in Scala | One Structured Streaming job (Scala), plus a small batch evaluation job (Scala) | 4, 5 |
+| Report detailed enough to reproduce | `final-project/README.md` with versions, recording, commands and every parameter | 7 |
+| Conclusion and first-hand evaluation of the tool | Report sections "Conclusion" and "Experience with Structured Streaming" | 7 |
+| (Optional) cluster run | Same jar on the HW4 GCloud cluster under YARN | 6 |
+
+## 1. Tool
+
+**Spark Structured Streaming.** It is part of `spark-sql`, so `build.sbt` is the same as HW3/HW4 (Spark 4.3.0, Scala 2.13.18, `provided`).
+
+Why this tool fits: the question can only be answered while it is happening. A warning that a station will be empty in 15 minutes is useless an hour later. The job needs event-time windows, per-station state, late-data handling and crash recovery, which are what Structured Streaming provides. The data volume is small (about 40 station updates per second), so the report will say plainly that Spark's scale-out is unused here; the streaming semantics are the reason to use it.
+
+## 2. Use case
+
+Citi Bike stations run empty (no bikes to rent) or full (no docks to return to). Crews drive trucks to rebalance them, and they need warning before a station empties, not after. On a weekday afternoon about 270 of the ~2,500 stations are empty at once, so this is a frequent, real problem.
+
+**Question:** from the live station feed, can we predict which stations will run empty in the next 20 minutes, early enough to act, and more accurately than a simple "2 or fewer bikes left" rule?
+
+## 3. Dataset
+
+**Source:** Citi Bike's public GBFS feeds (no key, no signup):
+- `https://gbfs.lyft.com/gbfs/2.3/bkn/en/station_status.json`: bikes, e-bikes, free docks, disabled bikes/docks, renting/returning flags and `last_reported` for each station. Refreshed every 60 s (`ttl: 60`), about 1 MB.
+- `https://gbfs.lyft.com/gbfs/2.3/bkn/en/station_information.json`: name, latitude/longitude and capacity per station. Fetched once at the start.
+
+Checked 12/4/2026: 2,519 stations, feed 5 s old when fetched, half of the stations had reported within the last 57 s.
+
+**Permission:** Citi Bike's data license agreement allows non-commercial use, analysis and redistribution of its data. Confirm the current wording on citibikenyc.com and quote the relevant clause in the report.
+
+**Recording (we make the dataset):** Citi Bike publishes no history of station status, so we record it ourselves.
+
+`recorder/record_gbfs.py` (Python 3, standard library only):
+- Every 60 s, fetch `station_status.json`.
+- Keep only the fields we use: `station_id`, `num_bikes_available`, `num_ebikes_available`, `num_docks_available`, `is_installed`, `is_renting`, `is_returning`, `last_reported`, plus `fetched_at` (when we fetched it).
+- Write one JSON-lines file per fetch, named by fetch time: `data/status/2026-12-04/status-20261204T171500Z.jsonl`. Write to a temporary name and rename it when complete, so Spark never reads a half-written file.
+- Log failures and keep going. Gaps are recorded in a log the report can cite.
+- Size: about 2,500 rows × ~150 bytes ≈ 375 KB per minute, about 0.5 GB per day before compression, about 50 MB gzipped.
+
+Where it runs: on the laptop by default. It can run on the always-on Lightsail box instead (a few MB of memory, no effect on Lumbr), so recording continues if the laptop sleeps.
+
+**Target recording window:** start by early afternoon 12/4 and record through at least 9 pm, covering the 5–7 pm evening rush. Keep it running overnight and through Monday 12/7's rush if possible, for a second weekday to test on.
+
+**Published dataset:** the recording, compressed, committed to the repo if small enough (otherwise a link), plus `station_information.json` as fetched, with its date.
+
+## 4. Analysis: the Streaming job (`src/main/scala/StationAlerts.scala`)
+
+Input: a folder of recorded files, read as a **file stream source** (`spark.readStream.schema(...).json(dir)`). The same job runs:
+- **Live:** pointed at the folder the recorder writes to, with a 1-minute trigger.
+- **Replay:** pointed at a finished recording, with `Trigger.AvailableNow`. It processes everything there and then stops. Every result in the report comes from replay, so it can be reproduced exactly.
+
+Steps:
+1. **Parse.** Event time = the snapshot's time (`feed_last_updated`). Not `last_reported`: the feed changes bike counts without changing it (see REVIEW.md #1). Drop stations that are not installed, not renting, or have not reported in over 30 minutes (some dead stations report timestamps from years ago).
+2. **Remove repeats.** A station that has not sent a new report appears unchanged in the next fetch. `dropDuplicatesWithinWatermark("station_id", "last_reported", "bikes", "ebikes", "docks")` with a 10-minute watermark on snapshot time.
+3. **Track each station's drain rate.** Per-station state with `transformWithState` (Spark 4 API; fall back to `flatMapGroupsWithState` if it fights us). Keep the last 15 minutes of (time, bikes available). On each update compute:
+   - drain rate in bikes per minute, from the oldest to the newest reading in the window
+   - projected minutes until empty = bikes now ÷ drain rate
+4. **Alert.** If the station has at least 1 bike, is draining, and is projected to empty within **20 minutes**, emit an alert: station, time, bikes left, rate, projected minutes. Emit one alert per episode; the station must climb back above 3 bikes before it can alert again.
+5. **Citywide activity over a sliding window.** Bikes taken out and bikes returned across the city (from decreases and increases between consecutive readings), in 15-minute windows moving every 5 minutes. This shows the rush hour.
+6. **Outputs** (Parquet): `out/<mode>/events/` (changes and alerts) and `out/<mode>/citywide/`, checkpoints in `out/<mode>/checkpoint/`. `EvaluateAlerts` writes the CSVs for the report.
+
+Settings used for `transformWithState`: RocksDB state store (`spark.sql.streaming.stateStore.providerClass` = RocksDB provider), which this API requires.
+
+All parameters (15-minute window, 20-minute threshold, 3-bike re-arm, 10-minute watermark) are command-line arguments with these defaults, and the report lists them.
+
+## 5. Evaluation (`src/main/scala/EvaluateAlerts.scala`, batch)
+
+After a replay, check the alerts against what actually happened in the recorded readings.
+
+- **Empty-out event:** a station goes from at least 1 bike to 0.
+- **Hit:** an alert followed by that station emptying within 20 minutes.
+- **Precision:** hits ÷ all alerts.
+- **Recall:** empty-outs that had an alert in the 20 minutes before ÷ all empty-outs.
+- **Lead time:** minutes from alert to empty-out, for hits (median and distribution).
+- **Baseline to beat:** "alert when 2 or fewer bikes are left", scored the same way.
+- **Breakdown:** by hour of day, to show whether it does better at rush hour.
+
+Also report: number of stations, readings, empty-outs, and alerts in the recording.
+
+**Tests of the tool itself** (results go in the experience section):
+- **Replay = live:** the alerts from the live run on 12/4 match a replay of the same recording.
+- **Crash recovery:** stop the replay partway, restart from the checkpoint, and confirm the outputs equal an uninterrupted run (no lost or duplicated alerts).
+- **Late data:** add a file with readings older than the watermark and confirm they are dropped.
+- **Speed:** processing time per batch and rows per second, from `StreamingQueryProgress`.
+
+## 6. Optional: run on the HW4 cluster under YARN
+
+Only if the professor wants a cluster run. It is quick because HW4 already has the scripts: `create-vms.sh`, `setup-cluster.sh` and `deploy-cluster.sh` build a 3-node GCloud cluster (c4a-standard-2, ARM, Ubuntu 24.04) with Hadoop 3.4.2 (HDFS + YARN) and Spark 4.3.0. `run-job.sh` puts the data and jar in HDFS and runs `spark-submit --master yarn --deploy-mode cluster`.
+
+Changes from HW4:
+1. Copy `hw4/scripts/` to `final-project/scripts/` and change the jar, class name and HDFS folder (`/user/<you>/final`).
+2. **Upload** the recording (the gzipped files) instead of the retail CSV. `hdfs dfs -put` the folder.
+3. **Paths** for input, outputs and the checkpoint all become `hdfs://<master>:9000/...`, because under YARN the driver runs on a worker and must reach them from there. The job already takes them as arguments.
+4. Run in **replay** mode (`Trigger.AvailableNow`), so the job finishes and `spark-submit` returns, like a batch job.
+5. **Check:** copy the alerts back from HDFS and compare them with the laptop run. They should be identical.
+6. Delete the VMs afterwards (`gcloud compute instances delete`) so they don't keep costing money.
+
+Things to watch:
+- Spark's file source reads `.gz` files directly; no unzipping needed.
+- RocksDB state store ships native libraries for Linux ARM (aarch64), so it should work on the c4a VMs. Check this first if the YARN run fails.
+- If the HW4 VMs were deleted, `deploy-cluster.sh 2` rebuilds the cluster in about 15–20 minutes.
+
+Estimate: about 1 hour, most of it cluster setup.
+
+## 7. Report (`final-project/README.md`)
+
+Short and complete, in the same style as HW3/HW4.
+
+1. **Summary:** the question, the answer, one headline number (precision/recall/lead time against the baseline).
+2. **Setup to reproduce:** Java, Spark, Scala, sbt and Python versions; how to run the recorder; the recording's date range, file count and gaps; exact `sbt package` and `spark-submit` commands for replay; every parameter.
+3. **Data:** source URLs, license, fields used, the cleaning rules and counts after each.
+4. **Method:** the steps in section 4, briefly, with the key code fragments.
+5. **Results:**
+   - precision / recall / lead time table, model against baseline
+   - chart: citywide bikes out and returned per 15 minutes over the recording (rush hour)
+   - chart: one station's bike count over time with its alert and empty-out marked
+   - by-hour breakdown
+6. **Conclusion:** does tracking the drain rate warn crews early enough to matter?
+7. **Experience with Structured Streaming:** what worked well (windows, watermarks, checkpoints, same code live and replay), what was awkward (per-station state API, file-source quirks, weight and startup cost for ~40 rows/s), the tests in section 5, and how it would scale to every bike-share system that publishes GBFS.
+8. **(Optional) YARN run:** the commands and confirmation that the output matched.
+
+Charts are made in Python from the CSV outputs; Spark doesn't draw charts.
+
+## 8. Folder layout
+
+```
+final-project/
+  PLAN.md                  this file
+  README.md                the report
+  build.sbt, project/      sbt project (copied from hw4)
+  src/main/scala/
+    StationAlerts.scala    streaming job
+    EvaluateAlerts.scala   batch evaluation
+  recorder/record_gbfs.py  feed recorder
+  data/                    the recording (gzipped) and station_information.json
+  scripts/                 run scripts; cluster scripts if the YARN run happens
+  charts/make_charts.py    charts from the CSV outputs
+  results/                 outputs, logs, charts
+```
+
+## 9. Schedule for today (12/4)
+
+| When | Work |
+|---|---|
+| First, ASAP | Write and start the recorder (about 30 min). It must be running before the 5–7 pm rush. |
+| Early afternoon | sbt project; parsing, de-duplication, citywide windows, tested on the first hour of recording |
+| Afternoon | Per-station state and alerts; run it live during the rush |
+| Evening, after the rush | Replay the full recording; evaluation job; tool tests (recovery, late data) |
+| Evening | Charts and report |
+| If wanted | YARN run (about 1 hour) |
+
+Before 12/9: slides (5–7) and a dry run.
+
+## Open questions
+
+- Does the professor want a cluster run? (Email sent; section 6 is ready either way.)
+
+## Phase 1 choices that make phases 2 and 3 easier
+
+Small decisions now so later phases add to phase 1 instead of rewriting it:
+- **Recorder stays generic:** one file per fetch, written atomically, gzipped JSON lines with `fetched_at`. The subway recorder in phase 2 uses the same layout in its own folder.
+- **Input and output paths are arguments,** so the same job reads a recording, a live folder or HDFS.
+- **Alerts have a stable, simple schema** (station, time, bikes left, rate, projected minutes). Phase 3 publishes exactly these to the site.
+- **Outputs are written through one function,** so phase 3 can add a `foreachBatch` sink that writes to Redis without touching the analysis.
+- **Station coordinates are kept** with each alert (from `station_information`), which phase 2 needs to match docks to subway stations.
+
+---
+
+# Phase 2: Subway delays and their effect on bikes (after 12/9)
+
+**Question:** can we see a subway disruption forming from the live feeds before the MTA announces it, and when one happens, do the bike docks near the affected stations empty faster than usual?
+
+**Data:**
+- MTA GTFS-realtime subway feeds (8 feeds by line group, protobuf, no key), every 30 s: trip updates with predicted arrival times per station.
+- MTA subway service alerts feed (GTFS-realtime alerts, JSON version available): the official announcements, used as ground truth.
+- Static subway GTFS and the station-complex coordinates, already used by `personal_site/scripts/build-subway-graph.py`.
+- The phase 1 Citi Bike recording and job.
+
+**Work:**
+1. **Recorder:** add the subway feeds to the recorder. Decode protobuf to JSON lines with the `gtfs-realtime-bindings` library (Python, or Java from Scala). Same file layout as phase 1.
+2. **Normal gaps between trains:** from a few days of recording, the typical gap between trains for each station, direction and hour. A batch job, saved as a lookup table.
+3. **Disruption detector (Streaming):** per station and direction, track the gap since the last train. Flag a disruption when it passes about 2× normal, and group neighboring flagged stations into one incident per line segment.
+4. **Check against MTA alerts:** match incidents to official alerts by line and time. Report precision, recall, and how many minutes before the official alert the detector noticed.
+5. **Link to bikes:** docks within about 400 m of each subway station (computed once from coordinates). During an incident, compare those docks' drain rate with their normal rate for that hour (phase 1's state, plus `personal_site/src/data/citibike-activity.json` as the baseline). A stream-stream join of incidents and dock readings in event time.
+
+**Risks:** protobuf decoding (allow an hour); the MTA's trip IDs don't always match the schedule, which is why the detector uses gaps between trains instead of delay against the timetable; a real disruption has to happen during the recording (several weekdays of recording makes that near certain).
+
+**Done when:** the detector is scored against MTA alerts on at least 3 weekdays of recording, and the bike effect is measured with a comparison to normal hours.
+
+---
+
+# Phase 3: On the personal site (after phase 2)
+
+The hero's NYC Pulse map (`personal_site/src/components/nyc-pulse.tsx`) already draws the subway network and Citi Bike docks. Phase 3 adds what is happening right now.
+
+**How it fits together:**
+```
+GBFS + MTA feeds ─► recorder ─► Spark Structured Streaming ─► Upstash Redis ─► /api/nyc-live ─► hero
+                                 (always-on server)             (site already uses it)
+```
+
+**Work:**
+1. **Always-on host for Spark.** Vercel can't run Spark. Options: the Lightsail box that runs Lumbr if it has ≥ 4 GB of memory (cap Spark at `--driver-memory 1g`, 2 cores, so it can't push Lumbr out), otherwise a separate small instance (~$12/month, 2 GB). Run the recorder and Spark as services that restart on failure.
+2. **Redis sink:** a `foreachBatch` sink writes one small JSON summary every minute: disrupted segments, draining docks, counts, and an `updatedAt` time. Keep it small (a few KB) so the site can poll it cheaply.
+3. **API route:** `personal_site/src/app/api/nyc-live/route.ts` reads the Redis key, cached for about 30 s, like `/api/citibike`.
+4. **Hero overlay:** disrupted track segments flicker red, draining docks pulse, plus a caption such as "Right now: A/C delayed at Jay St, 9 nearby docks emptying 3× faster than usual."
+5. **Fallback:** if the summary is missing or more than 5 minutes old, the hero looks exactly as it does today.
+6. **Ops:** a health check (alert if no new summary for 10 minutes) and recording rotation so the disk doesn't fill.
+
+**Done when:** the live overlay is on the deployed site, turning Spark off falls back cleanly, and the services restart by themselves after a reboot.

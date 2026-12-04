@@ -1,0 +1,8 @@
+# The live recording grows ~90 MB/day; it is packaged and published separately when the analysis is done.
+data/
+# Spark job outputs and checkpoints (results worth keeping are copied to results/)
+out/
+target/
+project/target/
+project/project/
+.bsp/
