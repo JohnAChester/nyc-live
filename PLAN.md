@@ -7,7 +7,7 @@ A live view of NYC transit problems, built in three phases. Phase 1 is the CISC 
 | Phase | What | When | Done means |
 |---|---|---|---|
 | **1. Citi Bike early warning** (course project) | Spark Structured Streaming predicts which stations will run empty in the next 20 minutes, from a recording of the live feed | 12/4 (today) | Report in `README.md`, results reproduced by replay |
-| **2. Subway delays + bikes** | Detect subway disruptions as they form, check against MTA alerts, and measure their effect on nearby bike docks | After 12/9 | Detector scored against MTA alerts; disruption → dock-drain effect measured |
+| **2. Subway delays + bikes** | Detect subway disruptions as they form, check against MTA alerts, and measure their effect on nearby bike docks | First version 12/4 (report: `SUBWAY.md`); more weekdays after 12/9 | Detector scored against MTA alerts; disruption → dock-drain effect measured |
 | **3. Personal site** | The hero map shows live disruptions and draining docks | After phase 2 | Live overlay on the deployed site, with a graceful fallback |
 
 Phases 2 and 3 are summarized at the end of this file. Sections 1–9 are phase 1.
@@ -124,6 +124,35 @@ Uses:
 - **Late data:** add a file with readings older than the watermark and confirm they are dropped.
 - **Speed:** processing time per batch and rows per second, from `StreamingQueryProgress`.
 
+## 5b. Parameter sweep with a holdout (fixed 12/5/2026 ~1:30 am, before any sweep run)
+
+The main results use the parameters fixed above. The sweep asks whether other settings would have done better, without choosing them on the data they are scored on.
+
+**Swept, the drain-rate rule (32 settings):**
+
+| Parameter | Values | Default |
+|---|---|---|
+| `windowMin`: minutes of history the drain rate is fitted over | 10, 15, 20, 30 | 15 |
+| `horizonMin` (StationAlerts): alert when projected to empty within this many minutes | 10, 15, 20, 30 | 20 |
+| `minReadings` / `minSpanMin`: data needed to fit a rate | 3 / 5, 5 / 10 | 3 / 5 |
+
+**Swept, the baseline (3 settings):** `low`, alert at this many bikes or fewer: 1, 2, 3 (default 2). Both rules get tuned, so the comparison stays fair.
+
+**Not swept:**
+- The **task**: EvaluateAlerts' `horizonMin` stays 20, so a hit is still an empty-out within 20 minutes whatever the alert threshold.
+- `rearm` 4, `watermarkMin` 10, `maxStaleMin` 30 and `refillMin` 5.
+
+**Periods:**
+- **Development: Friday 12/4**, scored 3:04 pm (after the 20-minute warm-up) to midnight, on the frozen copy in `out/final/input`.
+- **Holdout: Monday 12/7 and Tuesday 12/8**, whole days, if the recording runs through them; weekday against weekday.
+- If Monday and Tuesday aren't recorded, the fallback holdout is Saturday 12/5. It would be reported as a weekend, which is a harder test.
+
+**Choice:**
+- On development, for each rule, the setting with the highest **F1** (precision and recall over all empty-outs), ties broken by the higher median lead.
+- The chosen drain-rate setting, the default drain-rate setting and the chosen baseline are then scored **once** on the holdout: precision, recall, F1, median lead and the share of alerts with 10+ minutes of warning, with Wilson intervals.
+
+**Running it:** replays use `filesPerBatch=60`. The streaming tests showed identical output at 1 and 60 files per batch, and 60 is about 20 times faster.
+
 ## 6. Optional: run on the HW4 cluster under YARN
 
 Only if the professor wants a cluster run. It is quick because HW4 already has the scripts: `create-vms.sh`, `setup-cluster.sh` and `deploy-cluster.sh` build a 3-node GCloud cluster (c4a-standard-2, ARM, Ubuntu 24.04) with Hadoop 3.4.2 (HDFS + YARN) and Spark 4.3.0. `run-job.sh` puts the data and jar in HDFS and runs `spark-submit --master yarn --deploy-mode cluster`.
@@ -207,7 +236,7 @@ Small decisions now so later phases add to phase 1 instead of rewriting it:
 
 ---
 
-# Phase 2: Subway delays and their effect on bikes (after 12/9)
+# Phase 2: Subway delays and their effect on bikes (started 12/4)
 
 **Question:** can we see a subway disruption forming from the live feeds before the MTA announces it, and when one happens, do the bike docks near the affected stations empty faster than usual?
 
@@ -227,6 +256,44 @@ Small decisions now so later phases add to phase 1 instead of rewriting it:
 **Risks:** protobuf decoding (allow an hour); the MTA's trip IDs don't always match the schedule, which is why the detector uses gaps between trains instead of delay against the timetable; a real disruption has to happen during the recording (several weekdays of recording makes that near certain).
 
 **Done when:** the detector is scored against MTA alerts on at least 3 weekdays of recording, and the bike effect is measured with a comparison to normal hours.
+
+## Phase 2 status (started early, 12/4/2026 ~6 pm)
+
+Built end to end on 12/4; the report is `SUBWAY.md`. What changed from the plan above:
+- **Recorder** (`recorder/record_subway.py`): a ~100-line standard-library protobuf decoder instead of `gtfs-realtime-bindings`, so the recorder still needs nothing installed. 8 feeds every 30 s (~48 KB per snapshot, ~140 MB/day) and the alerts feed every 60 s (only when changed). Recording since 5:58 pm ET on 12/4.
+- **Normal gaps** come from the **static schedule** (`SubwaySchedule`, weekday service: median scheduled gap per route, platform and hour), not from days of recording, so the detector works from the first day. Days of recording can replace it later.
+- **Train passages** are inferred from each train's list of upcoming stops: a stop that drops off the front has been passed (time clamped between the two snapshots, so within ~30 s).
+- **Overdue detection uses event-time timers** (`transformWithState`, `TimeMode.EventTime`): a disruption is the absence of trains, so there is no input row to react to.
+- **Bike link:** a stream-stream join of flags with Citi Bike changes at docks within 400 m (query 4, live), plus a batch comparison against the hour before and against all docks citywide (`EvaluateSubway`). The site's monthly hourly profile (`citibike-activity.json`) was not used: the city-wide control at the same minutes is a fairer baseline for one evening.
+- **License (MTA, checked 12/4/2026, https://www.mta.info/developers/terms-and-conditions, updated Mar 13 2024):** free to use. Item 5 says not to modify the data, and our recording is a decoded subset, so **the subway recording is not published**; the repo has the recorder to make one. No implied MTA endorsement (item 2), no MTA logos or map artwork.
+
+**Pre-registered parameters (fixed 12/4 ~6:15 pm, before any episode was seen):**
+
+| Parameter | Value | Meaning |
+|---|---|---|
+| `factor`, `minGapMin` | 2.0, 10 | a platform is overdue when the gap since the last train reaches 2x the scheduled headway, and at least 10 min |
+| `minStations` | 3 | an incident window needs overdue flags at 3+ platforms of one route and direction |
+| windows | 15 min, sliding 5 | incident windows |
+| `mergeGapMin` | 15 | incident windows less than 15 min apart are one episode |
+| `matchBeforeMin`, `matchAfterMin` | 30, 30 | an episode matches an alert on its route if it ends after 30 min before the alert is created and is detected before the alert ends (+15 min, added later); an alert counts as detected if an episode overlaps 30 min either side of its creation |
+| `warmupMin` | 30 | the first 30 min are not scored (no previous train to measure from) |
+| `radiusM`, `preMin` | 400, 60 | docks within 400 m; compared with the 60 min before detection |
+
+Ground truth: MTA alerts whose type does not start with "Planned" and is not informational (Boarding Change, Station Notice, Extra Service, Special Schedule). Planned-work alerts explain episodes but are not counted as detections.
+
+**Added after the table above** (details and times in `SUBWAY.md`, "What was fixed in advance and what wasn't"):
+- Alerts with a `:planned_work:` id are planned work, whatever their type.
+- Precision also allows an episode detected up to 15 min after an alert ended, in either direction.
+- Recall drops alerts created in the last 30 min of a scored period.
+- `passageWatermarkMin=5`: passages are processed in event-time order (ordering fix, 12/4 ~9:20 pm).
+
+**Pre-registered holdout (fixed 12/4 21:15 New York time, before any episode starting after 20:27 was scored):**
+- **Rule:** `minPlatforms=8`. An episode counts once its 8th distinct platform becomes overdue, and is detected then.
+- **Periods** (`strictStart=true`: an episode belongs to the period it starts in): development is episodes starting 18:28:20–20:26:58; holdout is episodes starting from 20:27:00.
+- **Comparison:** the rule against the baseline (`minPlatforms=1`), on precision, recall and lead time, scored once on the holdout.
+- **Result:** the rule's development gain did not replicate, so the baseline stays.
+- **Scoring corrections of 12/5:** the corrections changed how the holdout was scored after it was first scored, and were applied to both rules alike. `SUBWAY.md` gives both scorings.
+
 
 ---
 

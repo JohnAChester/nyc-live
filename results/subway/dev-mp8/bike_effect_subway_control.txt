@@ -1,0 +1,5 @@
+Bike lift against docks near other subway platforms (1407 of 2520 docks within 400 m of a platform); 25 episodes
+taken: near ratio 0.715, control ratio 0.775, lift 0.922 (episode bootstrap 95% 0.862 to 0.975)
+returned: near ratio 0.738, control ratio 0.803, lift 0.918 (episode bootstrap 95% 0.865 to 0.968)
+matched an unplanned alert (16): taken lift 0.899, returned lift 0.898
+not matched (9): taken lift 0.984, returned lift 0.979

@@ -302,3 +302,4 @@ These charts come from a replay of the first 153 snapshots, before the evening r
 | `results/` | Outputs used in this report |
 | `data/` | The recording and `MANIFEST.txt` |
 | `PLAN.md`, `REVIEW.md` | Project plan and design review |
+| `SUBWAY.md` and the `Subway*` / `EvaluateSubway` sources, `recorder/record_subway.py`, `tests/subway-tests.ps1`, `charts/make_subway_charts.py`, `results/subway/` | Phase 2 (subway disruptions and bikes), beyond the course project |

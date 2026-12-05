@@ -12,7 +12,9 @@ would then read snapshots out of order and silently give different results. This
   3. writes data/MANIFEST.txt: file count, first/last snapshot, gaps longer than 2 minutes,
      and a SHA-256 checksum per file, so anyone can check they have the same recording.
 
-Usage (from final-project/):  python recorder/prepare_replay.py [status dir]
+Works for the Citi Bike snapshots (status-*.jsonl.gz) and the subway ones (trips-*.jsonl.gz).
+
+Usage (from final-project/):  python recorder/prepare_replay.py [status or trips dir]
 Python 3.6+, standard library only.
 """
 
@@ -23,7 +25,7 @@ import re
 import sys
 import time
 
-NAME = re.compile(r"^status-(\d{8}T\d{6})Z\.jsonl\.gz$")
+NAME = re.compile(r"^(?:status|trips)-(\d{8}T\d{6})Z\.jsonl\.gz$")
 
 
 def main(status_dir):

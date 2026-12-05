@@ -1,0 +1,21 @@
+Subway streaming tests, 2026-12-04 21:36
+Frozen input: 172 snapshots, trips-20261204T225819Z.jsonl.gz to trips-20261205T002328Z.jsonl.gz
+
+Test 1: 1 file per batch vs 60 files per batch
+  passages batches: 173 vs 4; gaps batches: 686 vs 2
+  overdue flags: 948 vs 948
+  passages   A: out\subway-tests\fpb1 -> 16965 passages rows | B: out\subway-tests\fpb60 -> 16965 passages rows | Only in A: 0, only in B: 0 | RESULT: IDENTICAL
+  gaps       A: out\subway-tests\fpb1 -> 15906 gaps rows | B: out\subway-tests\fpb60 -> 15906 gaps rows | Only in A: 0, only in B: 0 | RESULT: IDENTICAL
+  incidents  A: out\subway-tests\fpb1 -> 233 incidents rows | B: out\subway-tests\fpb60 -> 233 incidents rows | Only in A: 0, only in B: 0 | RESULT: IDENTICAL
+
+Test 2: replay vs the live run (rows up to 2026-12-04T19:03:28)
+  passages   A: out\subway-tests\fpb1 -> 13172 passages rows | B: out\subway-live -> 13172 passages rows | Only in A: 0, only in B: 0 | RESULT: IDENTICAL
+  gaps       A: out\subway-tests\fpb1 -> 12663 gaps rows | B: out\subway-live -> 12663 gaps rows | Only in A: 0, only in B: 0 | RESULT: IDENTICAL
+  incidents  A: out\subway-tests\fpb1 -> 210 incidents rows | B: out\subway-live -> 210 incidents rows | Only in A: 0, only in B: 0 | RESULT: IDENTICAL
+
+Test 3: kill the replay after 40 batches, restart from the checkpoint
+  killed after passages batch 39 (process tree force-killed mid-run)
+  restart resumed at batch 40, finished at batch 172
+  passages   A: out\subway-tests\fpb1 -> 16965 passages rows | B: out\subway-tests\crash -> 16965 passages rows | Only in A: 0, only in B: 0 | RESULT: IDENTICAL
+  gaps       A: out\subway-tests\fpb1 -> 15906 gaps rows | B: out\subway-tests\crash -> 15906 gaps rows | Only in A: 0, only in B: 0 | RESULT: IDENTICAL
+  incidents  A: out\subway-tests\fpb1 -> 233 incidents rows | B: out\subway-tests\crash -> 233 incidents rows | Only in A: 0, only in B: 0 | RESULT: IDENTICAL

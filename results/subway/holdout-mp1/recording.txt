@@ -1,0 +1,6 @@
+Recording: 2026-12-04 17:58:20.0 to 2026-12-05 00:15:03.0 (America/New_York)
+Scored: 2026-12-04 20:27:00.0 to 2026-12-04 23:55:02.0
+Passages: 57746
+Flags: 3578
+Incident windows: 1233, episodes (scored): 59
+Alerts seen: 216

@@ -1,0 +1,19 @@
+metric,value
+recording_start,2026-12-04 17:58:20.0
+recording_end,2026-12-04 23:55:02.0
+scored_from,2026-12-04 20:27:00.0
+scored_until,2026-12-04 23:55:02.0
+episodes,57
+episodes_matching_unplanned_alert,34
+episodes_explained_by_planned_work,9
+episodes_unexplained,14
+precision,0.596
+precision_ci95,0.467 to 0.714
+precision_excluding_planned_work,0.708
+new_unplanned_alerts,12
+new_unplanned_alerts_detected,11
+recall,0.917
+recall_ci95,0.646 to 0.985
+lead_min_median,28.2
+lead_min_p25_p75,26.2 to 93.9
+detected_before_alert,11
