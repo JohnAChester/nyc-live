@@ -7,6 +7,7 @@ val sparkVersion = "4.3.0"
 libraryDependencies ++= Seq(
   "org.apache.spark" %% "spark-core" % sparkVersion % "provided",
   "org.apache.spark" %% "spark-sql" % sparkVersion % "provided",
+  "org.apache.spark" %% "spark-mllib" % sparkVersion % "provided",
 )
 scalacOptions ++= Seq("-deprecation")
 // Unit tests (sbt test); not packed into the jar

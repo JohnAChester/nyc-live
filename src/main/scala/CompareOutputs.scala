@@ -37,8 +37,14 @@ object CompareOutputs {
       val timeCol = if (ev.columns.contains("time")) "time" else "window_end"
       until.fold(ev)(t => ev.filter(col(timeCol) <= t)).cache()
     }
-    val a = load(args(0))
-    val b = load(args(1))
+    // Compare the columns both runs have (runs from before the model was added lack "score"
+    // and "features"), and leave out "reading" events (written only with emitFeatures=true)
+    val (a0, b0) = (load(args(0)), load(args(1)))
+    val common = a0.columns.filter(b0.columns.contains)
+    def prep(df: org.apache.spark.sql.DataFrame) =
+      (if (df.columns.contains("kind")) df.filter(col("kind") =!= "reading") else df).select(common.map(col): _*)
+    val a = prep(a0)
+    val b = prep(b0)
     val onlyA = a.exceptAll(b).cache()
     val onlyB = b.exceptAll(a).cache()
     val (na, nb, nOnlyA, nOnlyB) = (a.count(), b.count(), onlyA.count(), onlyB.count())

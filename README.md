@@ -8,7 +8,7 @@ John Chester | CISC 5950 Big Data Computing | Practical Project | December 2026
 
 Citi Bike stations regularly run out of bikes, and crews drive vans to rebalance them. A warning only helps if it arrives before the station is empty, so this is a streaming problem. Using **Spark Structured Streaming** (Scala), I built a job that reads the live Citi Bike station feed, tracks every station's bike count, and alerts when a station is projected to run empty within 20 minutes. I compare it with a simple baseline ("2 or fewer bikes left"), using a recording of the live feed I made myself.
 
-**Result.** On Friday afternoon and evening the simple baseline was better: its alerts were right 19% of the time vs 9%, and it caught 29% of empty-outs vs 26%. The drain-rate rule's only advantage was earlier warning when it was right: a median of 10 minutes vs 7.
+**Result.** On Friday afternoon and evening the simple baseline was better: its alerts were right 19% of the time vs 9%, and it caught 45% of empty-outs vs 40%. The drain-rate rule's only advantage was earlier warning when it was right: a median of 10 minutes vs 7. A boosted-tree model trained with Spark MLlib, and run inside the streaming job, is being tested on held-out weekdays (Monday and Tuesday, 12/7–8).
 
 ## What this project measures, and why
 
@@ -161,15 +161,26 @@ Every number in this report comes from a replay, so it can be reproduced exactly
 
 Alerts are checked against what then happened in the same recording.
 
-- **Empty-out:** a station going from at least 1 bike to 0. Counted as episodes with the same re-arm rule as the alerts, so 0 → 1 → 0 counts once.
+- **Empty-out:** a station going from at least 1 bike to 0. Counted as episodes with the same re-arm rule as the alerts, so 0 → 1 → 0 counts once. As for the alerts, a station is armed at its first reading only if it then has 4 or more bikes.
 - **Precision:** share of alerts followed by an empty-out at that station within 20 minutes.
 - **Recall:** share of empty-outs preceded by an alert of that rule within the 20 minutes before.
 - **Lead time:** minutes from alert to empty-out, for alerts that came true.
+- **Warned 10+ minutes ahead** (`recall_10min`): share of empty-outs whose first alert came at least 10 minutes before. Each rule fires once per episode, so F1 favors late alerts; this guards against that.
 - **95% Wilson intervals** for precision and recall.
 - **Scored period:** the first 20 minutes are skipped (stations have no history yet). Alerts in the last 20 minutes are not scored for precision, since their outcome isn't in the recording.
 - **Sensitivity:** every result is also computed on rider-caused empty-outs only (the last drop was riders, not bikes being disabled or a van pickup), and also without quiet stations (fewer than 3 reports in the window).
 - **Refills:** rescued alerts (no empty-out, but a van refilled the station within 20 minutes; reactivations counted separately as context); how long stations stayed empty and what ended it; changes and bikes moved per hour by cause.
 - **Breakdowns:** by hour of day, by bikes at alert time (1–2 vs 3+, where the drain rule can add something over the baseline), and which empty-outs each rule caught.
+
+### 3.3 A learned model (`src/main/scala/Features.scala`, `TrainModel.scala`)
+
+The two rules use thresholds I chose. To test whether learning them does better, a model is trained with Spark MLlib on the same task (`PLAN.md` section 5c). Friday to Sunday are for development; Monday and Tuesday are the holdout, scored once.
+
+- **Features:** at every reading, `StationTracker` computes 15 numbers from the station's last 30 minutes: bikes, e-bikes, free docks, disabled bikes, the share of spaces holding a bike, drain rates fitted over 5, 15 and 30 minutes, the change in bikes over the same spans, the projected minutes to empty, how many times the count changed in 15 minutes, minutes since it last changed, and the fewest bikes in 30 minutes.
+- **Label:** whether the station has an empty-out within 20 minutes, counted exactly as `EvaluateAlerts` counts them. A 0 → 1 → 0 bounce right after an empty-out is not a new one.
+- **Training (batch):** replays with `emitFeatures=true` write every reading with its features; `TrainModel` labels them and fits a logistic regression and gradient-boosted trees (50 trees of depth 4) with MLlib, on Friday and Saturday.
+- **Scoring (streaming):** `StationAlerts model=<folder>` loads the saved MLlib model on the driver, and the stateful processor calls its `predictProbability` at every reading, next to the two rules. On Friday the probabilities the stream computed equal MLlib's batch `transform` exactly. Rule `model` alerts when the probability reaches a threshold and re-arms like the fixed drain-rate rule.
+- **Choice and test:** the model type and threshold are chosen on Sunday (`experiments/model-select.ps1`), then scored once on Monday and Tuesday next to the tuned and default rules (`experiments/holdout.ps1`).
 
 ## 4. How to reproduce
 
@@ -202,7 +213,16 @@ spark-submit --class EvaluateAlerts --master 'local[*]' $JAR out/replay out/repl
 
 **3. Charts:** `python charts/make_charts.py out/replay results/charts` (Python 3.8+ with pandas, matplotlib and pyarrow). Reads `out/replay/results/*.csv` and `out/replay/events`.
 
-**4. Optional, the tool tests in section 5:** `powershell -ExecutionPolicy Bypass -File tests\streaming-tests.ps1` (Windows; needs the live job running in `out\live`, started with `run.cmd live`).
+**4. The learned model (section 3.3)**, Windows, each step after the days it needs are complete:
+```
+powershell -ExecutionPolicy Bypass -File experiments\train.ps1          # Fri + Sat -> results\citibike\model
+python experiments\freeze_day.py 2026-12-06 1 out\model\sun
+powershell -ExecutionPolicy Bypass -File experiments\model-select.ps1   # choice on Sunday
+python experiments\freeze_day.py 2026-12-07 2 out\holdout
+powershell -ExecutionPolicy Bypass -File experiments\holdout.ps1 -Model <chosen> -Threshold <chosen>
+```
+
+**5. Optional, the tool tests in section 5:** `powershell -ExecutionPolicy Bypass -File tests\streaming-tests.ps1` (Windows; needs the live job running in `out\live`, started with `run.cmd live`).
 
 ## 5. Tests of Structured Streaming itself
 
@@ -226,20 +246,23 @@ Fix: de-duplicate only repeats of the *same* snapshot. Every test then passed. W
 
 Final replay of Friday 12/4, 2:44 pm to midnight (`out/final/input`, 557 snapshots; replayed at 60 files per batch). Empty-outs are scored from 3:05 pm (after 20 minutes of warm-up), alerts until 11:39 pm. All numbers are in `results/citibike/` (`summary.csv`, `by_hour.csv`, `by_bikes_at_alert.csv`, `overlap.csv`); charts are made by `charts/make_charts.py` (section 4).
 
+**Scoring correction (12/5).** The rules arm a station only once it has 4 or more bikes, but the first version of `EvaluateAlerts` started every station armed. So 239 of the 694 empty-outs it counted were at stations that started low and never got back to 4: misses no rule could have caught. The scorer now arms stations the way the rules do, leaving 455 empty-outs. The alerts are unchanged, so precision and lead time are too; recall rises for both rules and the ranking holds. All numbers here use the corrected scorer.
+
 | | Drain-rate rule | Baseline: 2 or fewer bikes |
 |---|---|---|
 | Alerts | 3,698 | 1,115 |
 | Precision (95% interval) | **0.09** (0.08–0.10) | **0.19** (0.17–0.21) |
-| Recall (95% interval), of 694 empty-outs | 0.26 (0.23–0.30) | 0.29 (0.26–0.33) |
-| F1 | 0.13 | 0.23 |
+| Recall (95% interval), of 455 empty-outs | 0.40 (0.36–0.45) | 0.45 (0.40–0.49) |
+| F1 | 0.14 | 0.26 |
 | Lead time of correct alerts, median (middle half) | **10 min** (6–14) | 7 min (3–12) |
 | Correct alerts with 10+ min warning | 54% | 32% |
+| Empty-outs warned of 10+ min ahead | 19% | 15% |
 
-**Which rule warns better?** The baseline. It catches slightly more empty-outs (0.29 vs 0.26, intervals overlap), and its alerts are right twice as often (0.19 vs 0.09).
+**Which rule warns better?** The baseline. It catches slightly more empty-outs (0.45 vs 0.40, intervals overlap), and its alerts are right twice as often (0.19 vs 0.09).
 
 ![Precision and recall of the two rules, with 95% intervals](results/charts/rules_precision_recall.png)
 
-**How much warning?** When the drain-rate rule is right, it warns earlier: median 10 minutes vs 7, and 54% of its correct alerts give 10 or more minutes vs 32%. Of the 694 empty-outs, both rules caught 164, only the drain-rate rule 19, only the baseline 40, and neither 471 (68%). On the 164 caught by both, the drain-rate rule's first alert was no earlier in the median case: its longer median lead comes from which empty-outs it catches, not from earlier warnings on the same ones.
+**How much warning?** When the drain-rate rule is right, it warns earlier: median 10 minutes vs 7, and it warns 10 or more minutes ahead of 19% of empty-outs vs 15%. Of the 455 empty-outs, both rules caught 164, only the drain-rate rule 19, only the baseline 40, and neither 232 (51%). On the 164 caught by both, the drain-rate rule's first alert was no earlier in the median case: its longer median lead comes from which empty-outs it catches, not from earlier warnings on the same ones.
 
 ![Lead time of correct alerts, median and middle half](results/charts/rules_lead_time.png)
 
@@ -247,22 +270,25 @@ Final replay of Friday 12/4, 2:44 pm to midnight (`out/final/input`, 557 snapsho
 
 ![Precision by bikes left when the alert fired](results/charts/precision_by_bikes.png)
 
-**Repeated alerts (found after the results).** A rule re-arms once its station has 4 or more bikes (`rearm`). That works for the baseline, which fires at 2 or fewer. But the drain-rate rule usually fires above 4 bikes, so it re-arms at once and fires again at the next reading while the projection holds: its 3,698 alerts are 1,607 separate warnings (runs with no gap over 2 minutes). This only affects precision; recall and lead time look at whether and when an empty-out was first warned of. Scored per warning from its first alert (a check chosen after seeing the results), the drain-rate rule's precision is 0.13 (0.11–0.14) vs 0.19, so the ranking holds. I then fixed the rule so it also waits for its projection to clear before re-arming (`Armed.next`, unit-tested in `src/test/scala/ArmedTest.scala`) and replayed Friday with it: 1,582 alerts, precision 0.12 (0.11–0.14), recall 0.26, F1 0.17, median lead 8 minutes. The numbers above stay as reported, since the rule was fixed after they were seen; the sweep below uses the fixed rule.
+**Repeated alerts (found after the results).** A rule re-arms once its station has 4 or more bikes (`rearm`). That works for the baseline, which fires at 2 or fewer. But the drain-rate rule usually fires above 4 bikes, so it re-arms at once and fires again at the next reading while the projection holds: its 3,698 alerts are 1,607 separate warnings (runs with no gap over 2 minutes). This only affects precision; recall and lead time look at whether and when an empty-out was first warned of. Scored per warning from its first alert (a check chosen after seeing the results), the drain-rate rule's precision is 0.13 (0.11–0.14) vs 0.19, so the ranking holds. The 20-minute horizon isn't what hurts it either: only 8.6% of its alerts are followed by an empty-out 20–40 minutes later (10% for the baseline), and 76% by none within an hour. I then fixed the rule so it also waits for its projection to clear before re-arming (`Armed.next`, unit-tested in `src/test/scala/ArmedTest.scala`) and replayed Friday with it: 1,582 alerts, precision 0.12 (0.11–0.14), recall 0.40, F1 0.19, median lead 8 minutes. The table above keeps the rule as it was fixed in advance; the sweep and the learned model below use the fixed rule.
 
-**Parameter sweep (development day only).** `PLAN.md` section 5b fixed the sweep and its holdout before it ran; the re-arm fix was added to the plan before the first sweep run. All 32 drain-rate settings and 3 baseline settings were replayed on Friday (`results/citibike/sweep/sweep-friday.csv`), and the best of each by F1 is chosen:
+**Parameter sweep (development).** `PLAN.md` section 5b fixed the sweep and its holdout before it ran. All 32 drain-rate settings and 3 baseline settings were replayed on Friday (`results/citibike/sweep/sweep-friday.csv`), and the best of each by F1 is chosen:
 
 | | Drain rate, default (fixed rule) | Drain rate, chosen | Baseline, default | Baseline, chosen |
 |---|---|---|---|---|
-| Setting | window 15, horizon 20 | window 15, **horizon 10** | 2 or fewer bikes | **1 bike** |
-| Alerts | 1,582 | 699 | 1,115 | 665 |
-| Precision | 0.12 (0.11–0.14) | 0.26 (0.23–0.29) | 0.19 (0.17–0.21) | **0.38** (0.34–0.41) |
-| Recall | 0.26 (0.23–0.30) | 0.26 (0.23–0.30) | 0.29 (0.26–0.33) | **0.37** (0.33–0.40) |
-| F1 | 0.17 | 0.26 | 0.23 | **0.37** |
-| Median lead | 8 min | 6 min | 7 min | 4.5 min |
+| Setting | window 15, horizon 20 | **window 20, horizon 10** | 2 or fewer bikes | **1 bike** |
+| Alerts | 1,582 | 591 | 1,115 | 665 |
+| Precision | 0.12 (0.11–0.14) | 0.28 (0.25–0.32) | 0.19 (0.17–0.21) | **0.38** (0.34–0.41) |
+| Recall | 0.40 (0.36–0.45) | 0.37 (0.32–0.41) | 0.45 (0.40–0.49) | **0.56** (0.51–0.60) |
+| F1 | 0.19 | 0.32 | 0.26 | **0.45** |
+| Median lead | 8 min | 7 min | 7 min | 4.5 min |
+| Empty-outs warned 10+ min ahead | 18% | 13% | 15% | 16% |
 
-A shorter horizon doubles the drain-rate rule's precision at the same recall; the window and the data needed to fit a rate matter little (`minReadings`/`minSpanMin` 3/5 and 5/10 tie exactly at the best setting, so the default 3/5 is kept). The baseline does best alerting at 1 bike, and catches more empty-outs that way, not fewer: a station that sits at 2 bikes for more than 20 minutes before emptying uses up its one alert too early. Even tuned, the drain-rate rule trails the tuned baseline on Friday, and both tuned rules give less warning. These are choices on the development day, so they flatter both rules; the honest test is the holdout (Monday 12/7 and Tuesday 12/8), scored once with the three settings above. **[TBD after Tuesday's recording.]** The 20-minute horizon isn't what hurts it either: only 8.6% of its alerts are followed by an empty-out 20–40 minutes later (10% for the baseline), and 76% by none within an hour.
+A shorter horizon more than doubles the drain-rate rule's precision at about the same recall. The window matters little: window 15 with horizon 10 scores F1 0.315, within noise of the winner, and the minimum data needed to fit a rate (`minReadings`/`minSpanMin` 3/5 vs 5/10) ties exactly, so the default 3/5 is kept. The baseline does best alerting at 1 bike, and catches more empty-outs that way, not fewer: each rule fires once per episode, so a station that sits at 2 bikes for more than 20 minutes before emptying uses up its one alert too early. That is also why F1 favors late alerts, and why the share of empty-outs warned 10+ minutes ahead is reported next to it. Even tuned, the drain-rate rule trails the tuned baseline on Friday. These are choices on development data, so they flatter both rules; the test is the holdout (Monday 12/7 and Tuesday 12/8), scored once. **[TBD after Tuesday's recording.]**
 
-**By hour and by cause.** Both rules do best in the evening rush. From 5 to 7 pm the drain-rate rule's recall is 0.33 and 0.42 by hour vs 0.37 and 0.49, at precision 0.07–0.11 vs 0.18–0.29. After 10 pm few stations run empty (34 empty-outs) and recall falls to 0.13 or less for both. Counting only the 547 empty-outs whose last drop was riders (not bikes marked disabled) raises recall to 0.30 and 0.33; the ranking is unchanged. Leaving out quiet stations changes nothing.
+**Learned model (section 3.3), Friday only so far.** Trained on Friday's 1.18 million readings (0.68% followed by an empty-out within 20 minutes), the boosted trees separate the classes far better than simple scores: area under the precision–recall curve 0.22, against 0.09 for logistic regression and 0.03 for "fewer bikes = riskier" (in sample). They lean on the fewest bikes in 30 minutes, the change over 30 minutes, the projected minutes to empty and how often the count changes. Run inside the streaming job at threshold 0.2, on Friday itself, the model's alerts reach F1 0.38 (precision 0.34, recall 0.43, median lead 6 minutes), short of the tuned 1-bike rule's 0.45 on the same day. The final model is trained on Friday and Saturday and its threshold chosen on Sunday. **[TBD: Sunday choice, then the holdout.]**
+
+**By hour and by cause.** Both rules do best in the afternoon and evening rush. From 5 to 7 pm the drain-rate rule's recall is 0.47 and 0.53 by hour vs 0.53 and 0.60 for the baseline, at precision 0.07–0.11 vs 0.18–0.29. After 10 pm few stations run empty (30 empty-outs) and recall falls to 0.17 or less for both. Counting only the 348 empty-outs whose last drop was riders (not bikes marked disabled) raises recall to 0.47 and 0.52; the ranking is unchanged. Leaving out quiet stations changes nothing.
 
 **One warning, start to finish.** 9 Ave & W 33 St drains steadily from 5:45 pm. The drain-rate rule first fires at 5:58 pm with 19 bikes (projecting 18 minutes) and fires again at most readings after that. The station runs empty at 6:45 pm, so every alert before 6:25 counts as a false alarm under the 20-minute horizon. The first alert inside it, at 5 bikes with about 11 minutes projected, gives 20 minutes of warning. The baseline fires at 6:36 pm, 9 minutes ahead.
 
@@ -276,13 +302,13 @@ A shorter horizon doubles the drain-rate rule's precision at the same recall; th
 
 ![Bikes marked disabled, back in service, and added by vans per 15 minutes](results/charts/citywide_operator.png)
 
-**Processing time.** In the live run on Friday evening (`out/live/progress.jsonl`), a one-minute batch of about 2,400 rows took a median of 5.2 s (90th percentile 7.4 s); the windowed query took another 4.3 s in the same JVM.
+**Processing time.** In the live run on Friday evening (`out/live/progress.jsonl`), a one-minute batch of about 2,400 rows took a median of 5.2 s (90th percentile 7.4 s); the windowed query took another 4.3 s in the same JVM. Scoring the boosted trees at every reading inside the stateful operator kept replay batches of 60 snapshots at a median of 4.5 s.
 
 ## 7. Conclusion
 
-Tracking how fast each station is draining gave crews about **3 more minutes of warning** (median 10 vs 7) than waiting until only 1–2 bikes are left, at **9% precision versus 19%**, and it caught no more empty-outs (26% vs 29%). On this Friday the simple rule is the better default; the drain rate is worth adding only where a few extra minutes matter more than false alarms. Two-thirds of empty-outs were caught by neither rule: many stations empty in a burst that no 15-minute trend foresees.
+Tracking how fast each station is draining gave crews about **3 more minutes of warning** (median 10 vs 7) than waiting until only 1–2 bikes are left, at **9% precision versus 19%**, and it caught no more empty-outs (40% vs 45%). On this Friday the simple rule is the better default; the drain rate is worth adding only where a few extra minutes matter more than false alarms. Half of the empty-outs were caught by neither rule: many stations empty in a burst that no 15-minute trend foresees.
 
-The parameter sweep (section 6) narrows the gap on Friday but doesn't close it: tuned, the drain-rate rule reaches F1 0.26 against 0.37 for the tuned baseline. The weekday holdout decides whether that holds.
+Tuning narrows the gap on Friday but doesn't close it: tuned, the drain-rate rule reaches F1 0.32 against 0.45 for the tuned baseline, and a boosted-tree model trained with MLlib and run inside the streaming job reaches 0.38 on its own training day. The weekday holdout decides whether any of that holds.
 
 ## 8. Experience with Spark Structured Streaming
 
@@ -320,6 +346,9 @@ The parameter sweep (section 6) narrows the gap on Friday but doesn't close it: 
 | `src/main/scala/StationAlerts.scala` | The streaming job |
 | `src/main/scala/EvaluateAlerts.scala` | Batch evaluation |
 | `src/main/scala/CompareOutputs.scala` | Checks two runs give identical events |
+| `src/main/scala/Features.scala`, `src/main/scala/TrainModel.scala` | Learned model: features computed in the streaming job, MLlib training and scoring (section 3.3) |
+| `src/test/scala/` | Unit tests (re-arm rule, features) |
+| `experiments/` | Sweep, training, model choice and holdout scripts (`PLAN.md` 5b and 5c) |
 | `tests/streaming-tests.ps1`, `tests/make_late_snapshots.py` | The tests in section 5 |
 | `run.cmd` | Build and run on Windows |
 | `charts/make_charts.py` | The charts in section 6 |

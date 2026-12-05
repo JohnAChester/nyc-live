@@ -5,5 +5,5 @@ Parameters: horizonMin=20.0 warmupMin=20.0 rearm=4
 Stations with events: 2423
 Bike-count changes: 113996
 Changes by cause (whole recording): disabled=9870, large_other=31, reactivated=3858, riders=100216, van_pickup=5, van_refill=16
-Empty-out episodes (whole recording): 812; by cause of the last drop: disabled=166, riders=646; quiet stations: 53
+Empty-out episodes (whole recording): 461; by cause of the last drop: disabled=111, riders=350; quiet stations: 45
 Alerts (whole recording): drain_rate=3968, low_count=1163

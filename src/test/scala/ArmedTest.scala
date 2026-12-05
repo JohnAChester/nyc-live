@@ -17,7 +17,7 @@ class ArmedTest extends munit.FunSuite {
   }
 
   test("a station that starts well stocked is armed") {
-    assertEquals(Armed.next(None, 10, drainHolds = false, rearm), Armed(drain = true, low = true))
+    assertEquals(Armed.next(None, 10, drainHolds = false, rearm), Armed(drain = true, low = true, model = true))
   }
 
   test("a station that starts low is not armed") {
@@ -45,5 +45,17 @@ class ArmedTest extends munit.FunSuite {
     val fired = Armed(drain = true, low = false)
     assertEquals(Armed.next(Some(fired), 3, drainHolds = false, rearm).low, false)
     assertEquals(Armed.next(Some(fired), 4, drainHolds = true, rearm).low, true)
+  }
+
+  test("model rule fires once per warning and re-arms like the drain rule") {
+    var arm: Option[Armed] = None
+    val fired = Seq(12 -> false, 10 -> true, 9 -> true, 9 -> false, 8 -> true).map { case (bikes, holds) =>
+      var a = Armed.next(arm, bikes, drainHolds = false, rearm, modelHolds = holds)
+      val fire = a.model && holds
+      if (fire) a = a.copy(model = false)
+      arm = Some(a)
+      fire
+    }
+    assertEquals(fired, Seq(false, true, false, false, true))
   }
 }

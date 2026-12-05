@@ -155,6 +155,49 @@ The main results use the parameters fixed above. The sweep asks whether other se
 
 **Running it:** replays use `filesPerBatch=60`. The streaming tests showed identical output at 1 and 60 files per batch, and 60 is about 20 times faster.
 
+## 5c. A learned model (12/5/2026; final form ~1 pm, before Saturday's or the holdout's data was looked at)
+
+The rules' thresholds were chosen by hand. This asks whether a model trained with Spark MLlib on the same signals does better, judged on the same holdout as 5b. The course is about the tool, so the model is kept simple; the Spark side is that MLlib trains it in batch and the trained model then runs inside the streaming job's stateful operator.
+
+**Periods:**
+- **Development: Friday 12/4 to Sunday 12/6.** Training on Friday and Saturday; the model type and threshold are chosen on Sunday. Anything may be changed while developing.
+- **Holdout: Monday 12/7 and Tuesday 12/8** (as in 5b), scored once, after everything is frozen and committed.
+
+**Task (unchanged):** at each station reading with 1 or more bikes, will the station have an empty-out within the next 20 minutes? Alerts are scored by `EvaluateAlerts` exactly like the two rules.
+
+**Features**, computed by the streaming job (`StationTracker`) at every reading from the station's last 30 minutes of readings, the same way live and in replay (`Features.scala`, unit-tested in `FeaturesTest.scala`):
+
+| # | Feature | # | Feature |
+|---|---|---|---|
+| 1 | bikes | 9 | change in bikes over the last 5 min |
+| 2 | e-bikes | 10 | ...over the last 15 min |
+| 3 | free docks | 11 | ...over the last 30 min |
+| 4 | disabled bikes | 12 | projected minutes to empty (15-min fit), capped at 120 |
+| 5 | share of the station's spaces holding an available bike | 13 | number of bike-count changes in the last 15 min |
+| 6 | drain rate fitted over 5 min | 14 | minutes since the last bike-count change (30 if none in the history) |
+| 7 | ...over 15 min | 15 | fewest bikes in the last 30 min |
+| 8 | ...over 30 min | | |
+
+Fits need 3 readings covering at least half the window, otherwise the rate is 0. No time of day, neighbor or subway features.
+
+**Label:** 1 if the station has an empty-out within the next 20 minutes, counted as `EvaluateAlerts` counts them: a drop to 0 after the station has had 4+ bikes since its previous empty-out. A 0 → 1 → 0 bounce right after an empty-out is not a new one, so readings in it are negatives.
+
+**Training (batch, `TrainModel`):** readings from 20 minutes after each replay's first snapshot to 20 minutes before its last, Friday and Saturday together. Two MLlib models, settings fixed here: logistic regression (`regParam` 0.01, standardized features, 100 iterations) and gradient-boosted trees (50 trees of depth 4, step 0.1, subsampling 0.8, seed 42). No class weights; the alert threshold handles the imbalance.
+
+**Scoring in the stream:** `StationAlerts model=<MLlib model folder>` loads the saved model on the driver; the stateful processor calls MLlib's `predictProbability` at each reading. `TrainModel auc` checks that these probabilities equal MLlib's batch `transform`. Rule `model` alerts when the probability reaches threshold *t* and re-arms like the fixed drain-rate rule: 4+ bikes and the probability below *t*.
+
+**Choice, on Sunday 12/6:** replay Sunday with each model at *t* = 0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5 (`experiments/model-select.ps1`); pick the model and *t* with the highest alert F1, ties broken by the higher median lead.
+
+**Holdout:** the chosen model, the three 5b settings and the default rules, scored once on Monday and Tuesday (`experiments/holdout.ps1`):
+- **Primary:** F1, precision and recall with Wilson intervals, as for the rules; the main comparison is the model against the tuned baseline (alert at 1 bike, if 5b still picks it).
+- **Secondary, for every rule:** `recall_10min`, the share of empty-outs warned of 10+ minutes ahead (F1 alone favors late alerts); median lead; results by hour (the model has seen mornings only on Saturday); the area under the precision–recall curve of the per-reading probabilities, next to two simple scores (fewer bikes now, fewest bikes in 30 minutes).
+- **Paired check:** for each empty-out, which of model and baseline caught it (McNemar's test).
+
+**Corrections made while developing (12/5/2026), each applying to every rule:**
+- The label first counted any 0 within 20 minutes, including 0 → 1 → 0 bounces the scorer doesn't count; two thirds of the positives were such bounces.
+- `EvaluateAlerts` started every station armed, while the rules arm a station only if it starts with 4+ bikes. Empty-outs at stations that started low and never got back to 4 counted as misses no rule could catch (239 of 694 on Friday). The scorer now arms stations the same way; the Friday results and the 5b sweep are rescored with it.
+- The first version exported each model to a text file evaluated by hand-written code; the processor now calls the MLlib model itself.
+
 ## 6. Optional: run on the HW4 cluster under YARN
 
 Only if the professor wants a cluster run. It is quick because HW4 already has the scripts: `create-vms.sh`, `setup-cluster.sh` and `deploy-cluster.sh` build a 3-node GCloud cluster (c4a-standard-2, ARM, Ubuntu 24.04) with Hadoop 3.4.2 (HDFS + YARN) and Spark 4.3.0. `run-job.sh` puts the data and jar in HDFS and runs `spark-submit --master yarn --deploy-mode cluster`.

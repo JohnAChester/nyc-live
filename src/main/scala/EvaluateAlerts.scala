@@ -96,18 +96,22 @@ object EvaluateAlerts {
       .select("station_id", "time", "bikes", "delta", "reports_in_window", "cause").as[Change]
       .groupByKey(_.station_id)
       .flatMapGroups { (_, changes) =>
-        var armed = true
+        // Armed like the alert rules (StationTracker): only if the station's first reading
+        // had `rearm` bikes. (Before 12/5/2026 every station started armed, so a station that
+        // started low and emptied counted as a miss no rule could have caught.)
+        var armed: Option[Boolean] = None
         val found = scala.collection.mutable.ArrayBuffer.empty[EmptyOut]
         var open = -1 // index of an empty-out still waiting for its next bike
         for (c <- changes.toVector.sortBy(_.time.getTime)) {
           val before = c.bikes - c.delta
+          if (armed.isEmpty) armed = Some(before >= rearm) // unchanged since the first reading
           if (open >= 0 && c.bikes > 0) {
             found(open) = found(open).copy(recovered_time = Some(c.time), recovered_by = Some(c.cause))
             open = -1
           }
-          if (c.bikes >= rearm) armed = true
-          if (c.bikes == 0 && before > 0 && armed) {
-            armed = false
+          if (c.bikes >= rearm) armed = Some(true)
+          if (c.bikes == 0 && before > 0 && armed.contains(true)) {
+            armed = Some(false)
             found += EmptyOut(c.station_id, c.time, c.cause, quiet = c.reports_in_window < 3, None, None)
             open = found.size - 1
           }
@@ -126,7 +130,10 @@ object EvaluateAlerts {
         col("bikes"), col("drain_per_min"), col("minutes_to_empty"))
       .cache()
     val scoredAlerts = allAlerts.filter(col("alert_time") >= scoreFrom && col("alert_time") <= alertsUntil)
-    val rules = Seq("drain_rate", "low_count").toDF("rule") // scored even if a rule never fired
+    // The two rules are scored even if one never fired; "model" only when the replay had a model
+    val ruleNames = Seq("drain_rate", "low_count") ++
+      (if (allAlerts.filter(col("rule") === "model").isEmpty) Nil else Seq("model"))
+    val rules = ruleNames.toDF("rule")
     val secs = (c: String) => unix_timestamp(col(c))
 
     /** For each scored alert: the first van refill, and the first reactivation, within the horizon. */
@@ -169,6 +176,7 @@ object EvaluateAlerts {
       .agg(min(col("a.alert_time")).as("first_alert"))
       .withColumn("caught", col("first_alert").isNotNull)
       .withColumn("warning_min", (secs("empty_time") - secs("first_alert")) / 60.0)
+      .withColumn("caught_10min", col("caught") && col("warning_min") >= 10)
 
     def summarize(label: String, empties: DataFrame): DataFrame = {
       val a = alertOutcomes(empties).groupBy("rule").agg(
@@ -180,9 +188,10 @@ object EvaluateAlerts {
         sum(col("back_in_service").cast("int")).as("back_in_service_no_empty"))
       val e = emptyOutcomes(empties).groupBy("rule").agg(
         count(lit(1)).as("empty_outs"),
-        sum(col("caught").cast("int")).as("caught"))
+        sum(col("caught").cast("int")).as("caught"),
+        sum(col("caught_10min").cast("int")).as("caught_10min"))
       rules.join(a, Seq("rule"), "left").join(e, Seq("rule"), "left")
-        .na.fill(0, Seq("alerts", "hits", "empty_outs", "caught", "rescued_by_refill", "back_in_service_no_empty"))
+        .na.fill(0, Seq("alerts", "hits", "empty_outs", "caught", "caught_10min", "rescued_by_refill", "back_in_service_no_empty"))
         .select(
           lit(label).as("empty_outs_counted"), col("rule"), col("alerts"), col("hits"),
           round(try_divide(col("hits"), col("alerts")), 3).as("precision"),
@@ -199,7 +208,10 @@ object EvaluateAlerts {
           round(col("hits_with_10min_warning"), 3).as("hits_with_10min_warning"),
           col("rescued_by_refill"),
           round(try_divide(col("hits") + col("rescued_by_refill"), col("alerts")), 3).as("precision_counting_rescues"),
-          col("back_in_service_no_empty"))
+          col("back_in_service_no_empty"),
+          // Secondary (added 12/5/2026): share of empty-outs warned of 10+ minutes ahead,
+          // the warning a crew needs; F1 alone favors late alerts
+          round(try_divide(col("caught_10min"), col("empty_outs")), 3).as("recall_10min"))
     }
 
     val sets = Seq(

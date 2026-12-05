@@ -10,7 +10,10 @@
 //   1. events:   snapshots -> clean -> drop late/duplicate snapshots (watermark) ->
 //                per-station state (transformWithState) -> join station names/locations
 //                -> out/events (Parquet). Each event is either a "change" (a station's
-//                bike count changed) or an "alert" (rule "drain_rate" or "low_count").
+//                bike count changed) or an "alert" (rule "drain_rate", "low_count", or
+//                "model" when a trained model is given, see Features.scala). With
+//                emitFeatures=true, every reading also becomes a "reading" event carrying
+//                the model's features (training data for TrainModel).
 //   2. citywide: reads out/events as a stream -> net bikes removed and added across the
 //                city, split by likely cause (riders, vans, bikes disabled/reactivated),
 //                in 15-minute windows sliding every 5 minutes -> out/citywide (Parquet).
@@ -31,6 +34,7 @@
 //   Parameters (defaults): windowMin=15 horizonMin=20 rearm=4 low=2 minReadings=3
 //                          minSpanMin=5 watermarkMin=10 maxStaleMin=30 refillMin=5
 //                          filesPerBatch=1 (replay) / 60 (live: lets it catch up on a backlog)
+//                          model=<MLlib model folder from TrainModel> threshold=0.5 emitFeatures=false
 
 import java.sql.Timestamp
 
@@ -57,7 +61,9 @@ case class StationEvent(
     reports_in_window: Int,  // distinct station reports (last_reported) in the fit window
     delta_docks: Int,        // change in free docks over the same step (changes; 0 for alerts)
     delta_disabled: Int,     // change in disabled bikes over the same step (changes; 0 for alerts)
-    cause: String            // changes: likely cause, see ChangeCause; alerts: ""
+    cause: String,           // changes: likely cause, see ChangeCause; alerts: ""
+    score: Double = -1.0,    // "model" alerts and readings: the model's probability; else -1
+    features: Seq[Double] = Seq.empty // "reading" events: Features.names, in order
 )
 
 /**
@@ -84,17 +90,20 @@ object ChangeCause {
 
 /** Which alert rules may fire again. A rule re-arms once the station has `rearm` bikes
  *  and the rule's own condition no longer holds. */
-case class Armed(drain: Boolean, low: Boolean)
+case class Armed(drain: Boolean, low: Boolean, model: Boolean = false)
 
 object Armed {
   /** Arming before a reading is checked. `drainHolds`: the drain-rate projection says the
    *  station empties within the horizon. Without the `drainHolds` check (before 12/5/2026)
    *  the drain rule, which usually fires above `rearm` bikes, re-armed at once and fired
    *  again at every reading while its projection held. The low-count rule needs no such
-   *  check: it fires at `low` bikes or fewer, below `rearm`. */
-  def next(prev: Option[Armed], bikes: Int, drainHolds: Boolean, rearm: Int): Armed = {
+   *  check: it fires at `low` bikes or fewer, below `rearm`. The model rule re-arms like
+   *  the drain rule: `modelHolds` is its probability at or above the threshold. */
+  def next(prev: Option[Armed], bikes: Int, drainHolds: Boolean, rearm: Int,
+      modelHolds: Boolean = false): Armed = {
     val a = prev.getOrElse(Armed(drain = false, low = false))
-    if (bikes >= rearm) Armed(drain = a.drain || !drainHolds, low = true) else a
+    if (bikes >= rearm) Armed(drain = a.drain || !drainHolds, low = true, model = a.model || !modelHolds)
+    else a
   }
 }
 
@@ -108,7 +117,10 @@ case class Params(
     watermarkMin: Int = 10,  // snapshots this far behind the newest are dropped as late
     maxStaleMin: Int = 30,   // ignore stations whose report is this much older than the fetch
     filesPerBatch: Int = 0,  // snapshot files per micro-batch; 0 = 1 in replay, 60 in live
-    refillMin: Int = 5       // a change of this many bikes in one step can be a van (ChangeCause)
+    refillMin: Int = 5,      // a change of this many bikes in one step can be a van (ChangeCause)
+    model: String = "",      // MLlib model folder from TrainModel: adds the "model" alert rule
+    threshold: Double = 0.5, // ...which alerts when its probability reaches this
+    emitFeatures: Boolean = false // also write every reading with its features (for TrainModel)
 )
 
 object Params {
@@ -135,17 +147,23 @@ object Params {
       case Array("maxStaleMin", v)   => p.copy(maxStaleMin = v.toInt)
       case Array("filesPerBatch", v) => p.copy(filesPerBatch = v.toInt)
       case Array("refillMin", v)     => p.copy(refillMin = v.toInt)
+      case Array("model", v)         => p.copy(model = v)
+      case Array("threshold", v)     => p.copy(threshold = v.toDouble)
+      case Array("emitFeatures", v)  => p.copy(emitFeatures = v.toBoolean)
       case _ => throw new IllegalArgumentException(s"Unknown parameter: $kv")
     }
   }
 }
 
 /**
- * Per-station state: the last `windowMin` minutes of reports and which alert rules
- * are armed. For each new report it emits a "change" event if the bike count moved,
- * and an alert when a rule fires.
+ * Per-station state: the last `windowMin` minutes of reports (at least 30, for the
+ * model's features) and which alert rules are armed. For each new report it emits a
+ * "change" event if the bike count moved, and an alert when a rule fires.
  */
-class StationTracker(p: Params) extends StatefulProcessor[String, Reading, StationEvent] {
+class StationTracker(p: Params, scorer: Option[Scorer] = None)
+    extends StatefulProcessor[String, Reading, StationEvent] {
+  private val keepMin = math.max(p.windowMin, Features.historyMin)
+
   @transient private var history: ListState[Reading] = _
   @transient private var armed: ValueState[Armed] = _
 
@@ -167,13 +185,20 @@ class StationTracker(p: Params) extends StatefulProcessor[String, Reading, Stati
       if (hist.isEmpty || r.time.after(hist.last.time)) {
         val prev = hist.lastOption
         val delta = prev.map(r.bikes - _.bikes).getOrElse(0)
+        hist = (hist :+ r).filter(_.time.getTime >= r.time.getTime - keepMin * 60000L)
         val cutoff = r.time.getTime - p.windowMin * 60000L
-        hist = (hist :+ r).filter(_.time.getTime >= cutoff)
+        val win = hist.filter(_.time.getTime >= cutoff)
 
-        val drain = drainPerMinute(hist)
+        val drain = drainPerMinute(win)
         val toEmpty = if (drain > 0) r.bikes / drain else -1.0
 
-        val n = hist.map(_.reported.getTime).distinct.size
+        val n = win.map(_.reported.getTime).distinct.size
+
+        val feats = if (scorer.isDefined || p.emitFeatures) Features.compute(hist) else null
+        val prob = scorer.map(_.probability(feats)).getOrElse(-1.0)
+        if (p.emitFeatures)
+          out += StationEvent("reading", "", stationId, r.time, r.bikes, 0, drain, toEmpty, n, 0, 0, "",
+            prob, feats.toSeq)
         // Compare with the previous reading even if it has aged out of the fit window
         if (prev.isDefined && delta != 0) {
           val dDocks = r.docks - prev.get.docks
@@ -185,7 +210,8 @@ class StationTracker(p: Params) extends StatefulProcessor[String, Reading, Stati
         // First report for a station: arm only if it starts well stocked, so stations
         // that are already low when recording starts don't all alert at once.
         val drainHolds = r.bikes >= 1 && drain > 0 && toEmpty <= p.horizonMin
-        var a = Armed.next(arm, r.bikes, drainHolds, p.rearm)
+        val modelHolds = scorer.isDefined && r.bikes >= 1 && prob >= p.threshold
+        var a = Armed.next(arm, r.bikes, drainHolds, p.rearm, modelHolds)
 
         if (a.drain && drainHolds) {
           out += StationEvent("alert", "drain_rate", stationId, r.time, r.bikes, 0, drain, toEmpty, n, 0, 0, "")
@@ -194,6 +220,10 @@ class StationTracker(p: Params) extends StatefulProcessor[String, Reading, Stati
         if (a.low && r.bikes >= 1 && r.bikes <= p.low) {
           out += StationEvent("alert", "low_count", stationId, r.time, r.bikes, 0, drain, toEmpty, n, 0, 0, "")
           a = a.copy(low = false)
+        }
+        if (a.model && modelHolds) {
+          out += StationEvent("alert", "model", stationId, r.time, r.bikes, 0, drain, toEmpty, n, 0, 0, "", prob)
+          a = a.copy(model = false)
         }
         arm = Some(a)
       }
@@ -299,9 +329,13 @@ object StationAlerts {
       .dropDuplicatesWithinWatermark("station_id", "time")
       .as[Reading]
 
+    // The trained model, if given, is loaded once here and shipped with the processor
+    val scorer = if (p.model.nonEmpty) Some(Scorer.load(spark, p.model)) else None
+    scorer.foreach(sc => println(s"Model: $sc from ${p.model}, threshold ${p.threshold}"))
+
     val events = readings
       .groupByKey(_.station_id)
-      .transformWithState(new StationTracker(p), TimeMode.None(), OutputMode.Append())
+      .transformWithState(new StationTracker(p, scorer), TimeMode.None(), OutputMode.Append())
       .join(broadcast(stations), Seq("station_id"), "left")
 
     val eventsQuery = events.writeStream

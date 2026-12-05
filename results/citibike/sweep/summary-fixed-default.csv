@@ -1,7 +1,7 @@
-empty_outs_counted,rule,alerts,hits,precision,precision_lo95,precision_hi95,empty_outs,caught,recall,recall_lo95,recall_hi95,f1,lead_p25_min,lead_median_min,lead_p75_min,hits_with_10min_warning,rescued_by_refill,precision_counting_rescues,back_in_service_no_empty
-all,drain_rate,1582,191,0.121,0.106,0.138,694,182,0.262,0.231,0.296,0.165,4.0,8.0,13.0,0.429,0,0.121,165
-all,low_count,1115,208,0.187,0.165,0.21,694,204,0.294,0.261,0.329,0.228,3.0,7.0,12.0,0.322,0,0.187,75
-rider_caused,drain_rate,1582,172,0.109,0.094,0.125,547,161,0.294,0.258,0.334,0.159,3.7,8.0,13.0,0.413,0,0.109,170
-rider_caused,low_count,1115,188,0.169,0.148,0.192,547,182,0.333,0.295,0.373,0.224,3.0,7.0,12.0,0.324,0,0.169,80
-rider_caused_active,drain_rate,1582,172,0.109,0.094,0.125,547,161,0.294,0.258,0.334,0.159,3.7,8.0,13.0,0.413,0,0.109,170
-rider_caused_active,low_count,1115,188,0.169,0.148,0.192,547,182,0.333,0.295,0.373,0.224,3.0,7.0,12.0,0.324,0,0.169,80
+empty_outs_counted,rule,alerts,hits,precision,precision_lo95,precision_hi95,empty_outs,caught,recall,recall_lo95,recall_hi95,f1,lead_p25_min,lead_median_min,lead_p75_min,hits_with_10min_warning,rescued_by_refill,precision_counting_rescues,back_in_service_no_empty,recall_10min
+all,drain_rate,1582,191,0.121,0.106,0.138,455,182,0.4,0.356,0.446,0.185,4.0,8.0,13.0,0.429,0,0.121,165,0.18
+all,low_count,1115,208,0.187,0.165,0.21,455,204,0.448,0.403,0.494,0.263,3.0,7.0,12.0,0.322,0,0.187,75,0.154
+rider_caused,drain_rate,1582,172,0.109,0.094,0.125,348,161,0.463,0.411,0.515,0.176,3.7,8.0,13.0,0.413,0,0.109,170,0.201
+rider_caused,low_count,1115,188,0.169,0.148,0.192,348,182,0.523,0.471,0.575,0.255,3.0,7.0,12.0,0.324,0,0.169,80,0.181
+rider_caused_active,drain_rate,1582,172,0.109,0.094,0.125,348,161,0.463,0.411,0.515,0.176,3.7,8.0,13.0,0.413,0,0.109,170,0.201
+rider_caused_active,low_count,1115,188,0.169,0.148,0.192,348,182,0.523,0.471,0.575,0.255,3.0,7.0,12.0,0.324,0,0.169,80,0.181
