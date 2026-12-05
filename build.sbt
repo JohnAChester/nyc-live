@@ -9,3 +9,5 @@ libraryDependencies ++= Seq(
   "org.apache.spark" %% "spark-sql" % sparkVersion % "provided",
 )
 scalacOptions ++= Seq("-deprecation")
+// Unit tests (sbt test); not packed into the jar
+libraryDependencies += "org.scalameta" %% "munit" % "1.1.1" % Test

@@ -19,3 +19,19 @@ Test 3: kill the replay after 40 batches, restart from the checkpoint
   passages   A: out\subway-tests\fpb1 -> 16965 passages rows | B: out\subway-tests\crash -> 16965 passages rows | Only in A: 0, only in B: 0 | RESULT: IDENTICAL
   gaps       A: out\subway-tests\fpb1 -> 15906 gaps rows | B: out\subway-tests\crash -> 15906 gaps rows | Only in A: 0, only in B: 0 | RESULT: IDENTICAL
   incidents  A: out\subway-tests\fpb1 -> 233 incidents rows | B: out\subway-tests\crash -> 233 incidents rows | Only in A: 0, only in B: 0 | RESULT: IDENTICAL
+
+Rerun 2026-12-05 00:14, tests 3, same frozen input (172 snapshots)
+
+Test 3: kill the replay after 200 gaps batches, restart from the checkpoint
+  killed during gaps batch 200 (JVM 7804 force-killed, confirmed gone)
+
+Rerun 2026-12-05 01:21, tests 3, same frozen input (172 snapshots)
+
+Test 3: kill the replay after 200 gaps batches, restart from the checkpoint
+  killed during gaps batch 200 (JVM 11316 force-killed, confirmed gone)
+  restart resumed gaps at batch 200, finished at batch 685
+  passages   A: out\subway-tests\fpb1 -> 16965 passages rows | B: out\subway-tests\crash-gaps -> 16965 passages rows | Only in A: 0, only in B: 0 | RESULT: IDENTICAL
+  gaps       A: out\subway-tests\fpb1 -> 15906 gaps rows | B: out\subway-tests\crash-gaps -> 15906 gaps rows | Only in A: 0, only in B: 0 | RESULT: IDENTICAL
+  incidents  A: out\subway-tests\fpb1 -> 233 incidents rows | B: out\subway-tests\crash-gaps -> 233 incidents rows | Only in A: 0, only in B: 0 | RESULT: IDENTICAL
+
+ALL PASSED

@@ -1,0 +1,4 @@
+rule,bikes_at_alert,alerts,hits,lead_median_min,precision
+drain_rate,1-2,708,126,6.0,0.178
+drain_rate,3+,2990,194,12.0,0.065
+low_count,1-2,1115,208,7.0,0.187

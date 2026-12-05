@@ -31,7 +31,7 @@
 \renewcommand{\shortauthors}{Chester}
 
 \begin{abstract}
-Citi Bike stations regularly run out of bikes, and crews rebalance them with vans. A warning helps only if it arrives before the station is empty, so predicting empty-outs is a streaming problem. We built a Spark Structured Streaming job in Scala that reads the live Citi Bike station feed, tracks the bike count of each of about 2,500 stations in per-key state, and alerts when a station is projected to run empty within 20 minutes at its current drain rate. We compare it with the rule a dispatcher would use, an alert at two or fewer bikes, on a recording of the live feed that we made over one weekday afternoon and evening. \tbd{Headline: precision, recall and median lead time of both rules.} Four tests of the tool itself show that a replay of the recording reproduces the live run row for row, that output does not depend on how files are batched, that a job killed mid-run resumes from its checkpoint with identical output, and that late data is dropped or ignored. The first run of these tests failed, exposing a de-duplication step whose output depended on batch boundaries. A second job on the same tool detects subway disruptions as trains that fail to arrive, using event-time timers; on a holdout of the evening's last three and a half hours, it detected 8 of 9 unplanned MTA incidents before the MTA posted them (median 20 minutes earlier), and 61\% of its detections overlapped an MTA alert. A filter we chose after looking at the first two hours gave no gain on that holdout. Bike docks near these disruptions did not get busier; if anything, they got quieter than the rest of the city. We report what Structured Streaming made easy and what it made hard at this small data rate.
+Citi Bike stations regularly run out of bikes, and crews rebalance them with vans. A warning helps only if it arrives before the station is empty, so predicting empty-outs is a streaming problem. We built a Spark Structured Streaming job in Scala that reads the live Citi Bike station feed, tracks the bike count of each of about 2,500 stations in per-key state, and alerts when a station is projected to run empty within 20 minutes at its current drain rate. We compare it with the rule a dispatcher would use, an alert at two or fewer bikes, on a recording of the live feed that we made over one weekday afternoon and evening. On the Friday afternoon and evening, the simple rule was better: its alerts were right 19\% of the time vs.\ 9\%, and it caught 29\% of empty-outs vs.\ 26\%. The drain-rate rule's only advantage was earlier warning when it was right, a median of 10 minutes vs.\ 7. Four tests of the tool itself show that a replay of the recording reproduces the live run row for row, that output does not depend on how files are batched, that a job killed mid-run resumes from its checkpoint with identical output, and that late data is dropped or ignored. The first run of these tests failed, exposing a de-duplication step whose output depended on batch boundaries. A second job on the same tool detects subway disruptions as trains that fail to arrive, using event-time timers; on a holdout of the evening's last three and a half hours, it detected 8 of 9 unplanned MTA incidents before the MTA posted them (median 20 minutes earlier), and 61\% of its detections overlapped an MTA alert. A filter we chose after looking at the first two hours gave no gain on that holdout. Bike docks near these disruptions did not get busier; if anything, they got quieter than the rest of the city. We report what Structured Streaming made easy and what it made hard at this small data rate.
 \end{abstract}
 
 \keywords{stream processing, Spark Structured Streaming, bike sharing, event time, stateful processing, reproducibility}
@@ -69,11 +69,11 @@ Our contributions are:
 
 \paragraph{Source.} Citi Bike publishes its live state in the General Bikeshare Feed Specification (GBFS) \cite{gbfs}, with no key needed. \code{station\_\brk{}status.json} gives, for each station, the bikes and e-bikes available, free docks, disabled bikes, whether the station is installed, renting and returning, and when it last reported; it is refreshed every 60 seconds. \code{station\_\brk{}information.json} gives each station's name, location and capacity. On December~4, 2026 the feed listed 2,519 stations.
 
-\paragraph{Recording.} Citi Bike publishes no history of station status, so we recorded the feed ourselves. A small Python recorder fetches the status feed every 60 seconds and writes one gzipped JSON-lines file per snapshot (about 62~KB). It writes under a temporary name and renames the file when it is complete, so Spark never reads a partial file, and it skips a fetch whose feed timestamp has not changed. The recording covers Friday, December~4, 2026, from 2:44~pm to \tbd{end} ET: \tbd{N} snapshots with \tbd{N} gaps. A manifest lists every file with its SHA-256 checksum.
+\paragraph{Recording.} Citi Bike publishes no history of station status, so we recorded the feed ourselves. A small Python recorder fetches the status feed every 60 seconds and writes one gzipped JSON-lines file per snapshot (about 62~KB). It writes under a temporary name and renames the file when it is complete, so Spark never reads a partial file, and it skips a fetch whose feed timestamp has not changed. This report uses Friday, December~4, 2026, from 2:44~pm to 11:59~pm ET: 557 snapshots, none more than 90 seconds apart. The recorder kept running after that; the later days are held out for a parameter sweep. A manifest lists every file with its SHA-256 checksum.
 
 \paragraph{License.} The Citi Bike Data License Agreement \cite{citibikelicense} allows use and analysis of the data for any lawful purpose. It forbids publishing the data as a stand-alone dataset but allows including it as source material in non-commercial reports, so the recording is distributed only with this report's code. This project is not affiliated with or endorsed by Citi Bike, Lyft or Citigroup.
 
-\paragraph{Cleaning.} The job keeps stations that are installed and renting, and drops stations whose last report is more than 30 minutes older than the fetch (some decommissioned stations report timestamps from years ago). The event time of a reading is the snapshot's time, not the station's \code{last\_\brk{}reported}: in the first 16 minutes of the recording, 12\% of changes in a station's bike count came with an unchanged \code{last\_\brk{}reported}. Repeats of the same station in the same snapshot are dropped, and snapshots more than 10 minutes late are dropped by a watermark. \tbd{Row counts after each step.}
+\paragraph{Cleaning.} The job keeps stations that are installed and renting, and drops stations whose last report is more than 30 minutes older than the fetch (some decommissioned stations report timestamps from years ago). The event time of a reading is the snapshot's time, not the station's \code{last\_\brk{}reported}: in the first 16 minutes of the recording, 12\% of changes in a station's bike count came with an unchanged \code{last\_\brk{}reported}. Repeats of the same station in the same snapshot are dropped, and snapshots more than 10 minutes late are dropped by a watermark. Of 1,403,640 station readings in the 557 snapshots, 1,356,128 (2,460 stations) pass the first two filters; no reading was a repeat or late in this replay. They contain 113,996 changes in a station's bike count.
 
 %======================================================================
 \section{Method}
@@ -187,54 +187,78 @@ In the late-data test, the watermark dropped all 2,435 rows of the 20-minute-lat
 \section{Results}
 \label{sec:results}
 
-\todo{Replace with the final replay of the full recording (2:44 pm to the end of the evening rush). The numbers and figures below are from a preliminary replay of 2:45 to about 5:15 pm, before the rush.}
+The final replay covers Friday from 2:44~pm to midnight. Empty-outs are scored from 3:05~pm, after 20 minutes of warm-up (694 empty-outs), and alerts until 11:39~pm, the last time whose 20-minute outcome is in the recording. Table~\ref{tab:rules} has the main numbers.
 
-\paragraph{Which rule warns better?} In the preliminary data both rules catch about the same share of empty-outs (recall \prelim{0.21} for the drain-rate rule vs.\ \prelim{0.23} for the baseline, with overlapping intervals), and the baseline's alerts are right more often (precision \prelim{0.18} vs.\ \prelim{0.11}; Figure~\ref{fig:pr}).
+\begin{table}[t]
+  \caption{The two rules on Friday, 3:05~pm to midnight (694 empty-outs). Precision and recall with 95\% Wilson intervals; lead time of correct alerts in minutes, median (middle half).}
+  \label{tab:rules}
+  \small
+  \begin{tabular}{@{}lrrr@{}}
+    \toprule
+    & & \textbf{Drain rate} & \textbf{2 or fewer bikes} \\
+    \midrule
+    Alerts & & 3,698 & 1,115 \\
+    Precision & & 0.09 (0.08--0.10) & 0.19 (0.17--0.21) \\
+    Recall & & 0.26 (0.23--0.30) & 0.29 (0.26--0.33) \\
+    F1 & & 0.13 & 0.23 \\
+    Lead time & & 10 (6--14) & 7 (3--12) \\
+    10+ min warning & & 54\% & 32\% \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\paragraph{Which rule warns better?} The baseline. It catches slightly more of the empty-outs (recall 0.29 vs.\ 0.26, with overlapping intervals), and its alerts are right twice as often (precision 0.19 vs.\ 0.09; Figure~\ref{fig:pr}). Its F1 is 0.23 vs.\ 0.13.
 
 \begin{figure}[t]
   \centering
   \includegraphics[width=\columnwidth]{rules_precision_recall.png}
-  \Description{Two pairs of bars with interval whiskers: precision and recall for the drain-rate and low-count rules.}
-  \caption{Precision and recall of the two rules with 95\% Wilson intervals (preliminary).}
+  \Description{Precision and recall for the drain-rate and low-count rules, each a dot with a 95 percent interval line. Precision 0.09 vs 0.19; recall 0.26 vs 0.29.}
+  \caption{Precision and recall of the two rules with 95\% Wilson intervals.}
   \label{fig:pr}
 \end{figure}
 
-\paragraph{How much warning?} When the drain-rate rule is right, it warns earlier: a median of \prelim{11} minutes before the empty-out vs.\ \prelim{8} for the baseline (Figure~\ref{fig:lead}).
+\paragraph{How much warning?} When the drain-rate rule is right, it warns earlier: a median of 10 minutes before the empty-out vs.\ 7 for the baseline, and 54\% of its correct alerts give at least 10 minutes vs.\ 32\% (Figure~\ref{fig:lead}). Of the 694 empty-outs, both rules caught 164, only the drain-rate rule 19, only the baseline 40, and neither 471 (68\%). On the 164 caught by both, the drain-rate rule's first alert came no earlier in the median case, so its longer median lead comes from the mix of empty-outs it catches rather than from earlier warnings on the same ones.
 
 \begin{figure}[t]
   \centering
   \includegraphics[width=\columnwidth]{rules_lead_time.png}
-  \Description{Lead time in minutes for correct alerts of each rule, shown as median and interquartile range.}
-  \caption{Lead time of correct alerts, median and middle half (preliminary).}
+  \Description{Lead time in minutes for correct alerts of each rule, shown as median and middle half: 10 (6 to 14) for the drain-rate rule, 7 (3 to 12) for the baseline.}
+  \caption{Lead time of correct alerts, median and middle half.}
   \label{fig:lead}
 \end{figure}
 
-\paragraph{Where the drain-rate rule loses precision.} At one or two bikes left, both rules have precision \prelim{0.18}. The drain-rate rule's additional alerts at three or more bikes are right only \prelim{9\%} of the time (Figure~\ref{fig:bikes}). That is the price of the earlier warning.
+\paragraph{Where the drain-rate rule loses precision.} At one or two bikes left, the two rules are equally precise (0.18 vs.\ 0.19). The drain-rate rule's other 2,990 alerts, at three or more bikes, are right only 6.5\% of the time (Figure~\ref{fig:bikes}). That is the price of the earlier warning.
 
 \begin{figure}[t]
   \centering
   \includegraphics[width=\columnwidth]{precision_by_bikes.png}
   \Description{Precision of each rule's alerts grouped by bikes left at alert time: 1 to 2 bikes, and 3 or more.}
-  \caption{Precision by bikes left when the alert fired (preliminary).}
+  \caption{Precision by bikes left when the alert fired.}
   \label{fig:bikes}
 \end{figure}
 
-\paragraph{One warning, start to finish.} A station near Hudson Yards drains steadily from 4~pm. The drain-rate rule fires at 11 bikes, projecting about 19 minutes to empty, and the station runs empty 20 minutes later. The low-count rule could not have fired until about 4:47~pm (Figure~\ref{fig:station}).
+\paragraph{Repeated alerts.} A rule re-arms once its station has four or more bikes. That gives the baseline, which fires at two or fewer, a proper hysteresis, but the drain-rate rule usually fires above four bikes, so it re-arms at once and fires again at the next reading while the projection holds. Its 3,698 alerts are 1,607 separate warnings (runs with no gap over two minutes). This affects precision only; recall and lead time count whether and when an empty-out was first warned of. Scored per warning, from its first alert, which we did after seeing the results, the drain-rate rule's precision is 0.13 (0.11--0.14) vs.\ 0.19 for the baseline, so the ranking holds. We then fixed the rule so that it also waits for its projection to clear before re-arming, and replayed Friday: 1,582 alerts, precision 0.12 (0.11--0.14), recall 0.26, F1 0.17, median lead 8 minutes. Table~\ref{tab:rules} keeps the numbers as fixed in advance; the sweep below uses the corrected rule.
+
+\paragraph{Parameter sweep.} The project plan fixed a sweep before it ran: 32 settings of the drain-rate rule (fitting window 10--30 minutes, horizon 10--30 minutes, two minimums for fitting a rate) and three of the baseline (1--3 bikes), each chosen by F1 on Friday and then scored once on a weekday holdout. On Friday, a 10-minute horizon doubles the drain-rate rule's precision to 0.26 (0.23--0.29) at the same recall of 0.26 (F1 0.26, median lead 6 minutes); the window and fitting minimums matter little. The baseline does best alerting at one bike: precision 0.38 (0.34--0.41), recall 0.37 (0.33--0.40), F1 0.37, median lead 4.5 minutes. It catches more empty-outs that way, not fewer, because a station that sits at two bikes for more than 20 minutes before emptying spends its one alert too early. Even tuned, the drain-rate rule trails the tuned baseline, and both tuned rules warn later. These settings were chosen on the day they are scored on; \tbd{holdout result, Monday and Tuesday, December 7--8}. The 20-minute horizon is not what hurts it either: only 8.6\% of its alerts are followed by an empty-out 20 to 40 minutes later (10\% for the baseline), and 76\% by none within an hour.
+
+\paragraph{By hour and by cause.} Both rules do best in the evening rush: from 5 to 7~pm the drain-rate rule's recall is 0.33 and 0.42 by hour vs.\ 0.37 and 0.49 for the baseline, at precision 0.07--0.11 vs.\ 0.18--0.29. After 10~pm few stations run empty (34 empty-outs) and recall falls to 0.13 or less for both. Counting only the 547 empty-outs whose last drop was riders, not bikes marked disabled, raises recall to 0.30 and 0.33 and leaves the ranking unchanged; leaving out quiet stations changes nothing.
+
+\paragraph{One warning, start to finish.} The station at 9~Ave \& W~33~St drains steadily from 5:45~pm (Figure~\ref{fig:station}). The drain-rate rule first fires at 5:58~pm with 19 bikes, projecting 18 minutes, and fires again at most readings after that. The station runs empty at 6:45~pm, so every alert before 6:25 counts as a false alarm under the 20-minute horizon. The first alert inside it, at 5 bikes with about 11 minutes projected, gives 20 minutes of warning. The baseline fires at 6:36~pm at two bikes, 9 minutes ahead.
 
 \begin{figure}[t]
   \centering
   \includegraphics[width=\columnwidth]{station_example.png}
-  \Description{Line of bikes available over time at one station, falling from about 11 to 0, with the alert time and empty-out marked.}
-  \caption{Bikes at W 34 St \& Hudson Blvd E, with the drain-rate alert and the empty-out marked.}
+  \Description{Step line of bikes available at one station from about 5:45 to 7:05 pm, falling from about 39 to 0, with the alert at 6:25 pm and the empty-out at 6:45 pm marked.}
+  \caption{Bikes at 9~Ave \& W~33~St, with the first drain-rate alert inside the 20-minute horizon and the empty-out marked.}
   \label{fig:station}
 \end{figure}
 
-\paragraph{Citywide activity.} The windowed query shows riders returning slightly more bikes than they take all afternoon (Figure~\ref{fig:riders}). Hundreds of bikes per 15 minutes are marked disabled or come back into service, while vans add only a handful (Figure~\ref{fig:operator}). No false alarm in the preliminary data is explained by a van refill (zero rescued alerts for either rule).
+\paragraph{Citywide activity.} The windowed query shows riders returning more bikes than they take: per 15 minutes, about 1,670 returned and 1,430 taken on average (Figure~\ref{fig:riders}). About 400 bikes per window are marked disabled and 210 come back into service, while vans refilled stations only 16 times all evening (Figure~\ref{fig:operator}). No false alarm of either rule is explained by a van refill.
 
 \begin{figure}[t]
   \centering
   \includegraphics[width=\columnwidth]{citywide_riders.png}
-  \Description{Two lines over the afternoon: bikes taken and bikes returned by riders per 15-minute window.}
+  \Description{Two lines over the afternoon and evening: bikes taken and bikes returned by riders per 15-minute window.}
   \caption{Bikes taken and returned by riders per 15 minutes, from the sliding-window query.}
   \label{fig:riders}
 \end{figure}
@@ -242,12 +266,10 @@ In the late-data test, the watermark dropped all 2,435 rows of the 20-minute-lat
 \begin{figure}[t]
   \centering
   \includegraphics[width=\columnwidth]{citywide_operator.png}
-  \Description{Lines over the afternoon: bikes marked disabled, back in service, and added by vans per 15-minute window.}
+  \Description{Lines over the afternoon and evening: bikes marked disabled, back in service, and added by vans per 15-minute window.}
   \caption{Bikes marked disabled, back in service, and added by vans per 15 minutes.}
   \label{fig:operator}
 \end{figure}
-
-\todo{Final results to add: summary table of both rules (precision, recall, F1, median lead time, share with at least 10 minutes, Wilson intervals); the rider-only and no-quiet-station sensitivity checks; results by hour, especially 5--7 pm; which empty-outs each rule caught; processing time per batch.}
 
 %======================================================================
 \section{Experience with Structured Streaming}
@@ -257,9 +279,9 @@ In the late-data test, the watermark dropped all 2,435 rows of the 20-minute-lat
 
 \paragraph{What was awkward.} \emph{Stateful operators and the watermark}: \code{transform\brk With\brk State} requires the RocksDB state store, and without event-time mode it does not pass the watermark downstream, so the windowed aggregation had to become a separate query with its own watermark. \emph{De-duplication within a batch is unordered}: \code{drop\brk Duplicates\brk Within\brk Watermark} keeps \emph{some} row, not the earliest, so results can depend on batch boundaries; the documentation does not warn about this, and only a test found it. \emph{Order within a key}: rows reach a stateful operator in arrival order, not event-time order, so the subway job had to buffer its input until the watermark passed it, at a cost of up to 5 minutes of latency. \emph{Timers and batch size}: in a large batch the next train can arrive before the overdue timer has a chance to fire, so the flag had to be emitted on that path too for the output not to depend on batching. \emph{File order}: the file source orders files by modification time, not name, which is a trap when replaying a copied recording. \emph{ANSI SQL by default}: in Spark~4 a division by zero (a rule with no alerts yet) is an error rather than \code{NULL}, so ratios need \code{try\_\brk{}divide}. \emph{Windows}: checkpoints need Hadoop's native helpers, every run ends with a harmless failure to delete a temporary directory, and \code{cmd} splits \code{key=value} arguments at the equals sign.
 
-\paragraph{Weight.} The job takes about 5 seconds to start and about 2.5 seconds per one-minute batch of about 2,500 rows. That is fast enough for a feed that changes once a minute, but it is far more machinery than 40 rows per second needs. The same code would start to pay off at the scale of every GBFS system in the world.
+\paragraph{Weight.} The job takes about 5 seconds to start. In the live run on Friday evening, a one-minute batch of about 2,400 rows took a median of 5.2 seconds (90th percentile 7.4), and the windowed query another 4.3 seconds in the same JVM. That is fast enough for a feed that changes once a minute, but it is far more machinery than 40 rows per second needs. The same code would start to pay off at the scale of every GBFS system in the world.
 
-\todo{Overall verdict.}
+\paragraph{Verdict.} For this problem the tool fit: the same code ran live and as a replay, the tests could compare outputs row for row, and checkpoints made crash recovery free. Its cost is weight and a few ordering traps that only tests exposed. The method did not fit as well as we hoped: on this Friday, projecting each station's drain rate gave about three more minutes of warning when right, at half the precision of the simple rule and no gain in recall. Two-thirds of empty-outs were caught by neither rule; many stations empty in a burst that no trend over the previous 15 minutes foresees.
 
 %======================================================================
 \section{Extension: Subway Disruptions}
@@ -267,7 +289,7 @@ In the late-data test, the watermark dropped all 2,435 rows of the 20-minute-lat
 
 As a second use of the same tool, we asked whether a subway disruption can be seen in the live train feeds before the MTA announces it. A disruption shows up as trains that should have come and did not: if the timetable says a train every 5 minutes and none has come for 15, something is wrong, and if that happens at several platforms of one line at once, it is an incident. Detecting it means reacting to the \emph{absence} of input, which is what event-time timers are for.
 
-\paragraph{Data.} On its developer site \cite{mtaterms}, the MTA publishes its subway service as eight GTFS-realtime feeds \cite{gtfsrt}, one per group of lines, which list every train's upcoming stops with predicted times, and as a JSON feed of its service alerts. A second recorder fetches the train feeds every 30 seconds (about 850 trains and 48~KB per snapshot) and saves the alerts whenever they change. It decodes the protobuf feeds with a small reader for the few fields used, so it needs only the Python standard library. The recording starts at 5:58~pm on the same Friday and runs to \tbd{end}. The weekday timetable (static GTFS) gives the scheduled gap between trains for each route, platform and hour. The MTA's terms \cite{mtaterms} ask users not to modify its data; our recording is a decoded subset, so it is not distributed. This work is not affiliated with or endorsed by the MTA.
+\paragraph{Data.} On its developer site \cite{mtaterms}, the MTA publishes its subway service as eight GTFS-realtime feeds \cite{gtfsrt}, one per group of lines, which list every train's upcoming stops with predicted times, and as a JSON feed of its service alerts. A second recorder fetches the train feeds every 30 seconds (about 850 trains and 48~KB per snapshot) and saves the alerts whenever they change. It decodes the protobuf feeds with a small reader for the few fields used, so it needs only the Python standard library. This report uses its first six hours, 5:58~pm to 12:15~am: 754 snapshots, none more than 60 seconds apart. The weekday timetable (static GTFS) gives the scheduled gap between trains for each route, platform and hour. The MTA's terms \cite{mtaterms} ask users not to modify its data; our recording is a decoded subset, so it is not distributed. This work is not affiliated with or endorsed by the MTA.
 
 \paragraph{The job.} Four queries (Figure~\ref{fig:pipeline}, bottom), each reading the previous one's Parquet output as a stream:
 \begin{enumerate}
@@ -321,7 +343,7 @@ Figure~\ref{fig:subway} shows the whole evening. \emph{The rule's gain did not r
 \end{itemize}
 The live output was also about 20 minutes behind at 11:55~pm, which hid six of the rule's late-detected episodes. We fixed the code and rescored both rules alike; the table shows the corrected scores. The verdict is the same, but the corrected scores lead to it for a different reason: a tie, not a loss.
 
-\paragraph{The tests found a second ordering bug.} We ran the batch-size, replay-equals-live and crash tests of \S\ref{sec:tests} on the first 172 subway snapshots. In the first run, passages and flags were identical, but 18 of about 16,800 gap rows differed between batch sizes, and one incident window differed between replay and live. Passages are inferred from snapshots, so a train's passage can be written after a later train's passage at the same platform. The gap tracker dropped the earlier one as stale, but only when the two landed in different micro-batches. Spark does not order a key's rows by event time across batches, so a stateful operator that needs that order has to impose it itself. We now buffer each passage in list state until the watermark passes it, then process the buffered passages in time order. Gaps and flags come out up to 5 minutes later. The development-period scores are the same before and after the fix. With the fix, all three tests gave identical passages (16,965), gap rows (15,906) and incident windows (233). Two caveats apply. The ``live'' run had restarted with the fixed code and caught up on the evening in one large batch, so the second test is effectively another batch-size test. The crash came during the first query, so the gap tracker's state was not itself recovered from a checkpoint. \tbd{Rerun with the crash in the gaps query.}
+\paragraph{The tests found a second ordering bug.} We ran the batch-size, replay-equals-live and crash tests of \S\ref{sec:tests} on the first 172 subway snapshots. In the first run, passages and flags were identical, but 18 of about 16,800 gap rows differed between batch sizes, and one incident window differed between replay and live. Passages are inferred from snapshots, so a train's passage can be written after a later train's passage at the same platform. The gap tracker dropped the earlier one as stale, but only when the two landed in different micro-batches. Spark does not order a key's rows by event time across batches, so a stateful operator that needs that order has to impose it itself. We now buffer each passage in list state until the watermark passes it, then process the buffered passages in time order. Gaps and flags come out up to 5 minutes later. The development-period scores are the same before and after the fix. With the fix, all three tests gave identical passages (16,965), gap rows (15,906) and incident windows (233). Two caveats apply. The ``live'' run had restarted with the fixed code and caught up on the evening in one large batch, so the second test is effectively another batch-size test. In that run the crash came during the first query, so the gap tracker's state was not itself recovered. We reran the crash test with the kill during the gap tracker's 200th batch: the restart resumed it from its checkpoint at batch 200, and all three outputs were again identical to the uninterrupted run.
 
 \paragraph{Bikes near disruptions.} If riders leave a disrupted line for Citi Bike, docks near its platforms should get busier. For each episode, we compared rider pickups per minute at docks within 400~m of its platforms (a median of 55 docks in the development period) during the episode, from detection to 15 minutes after its end, with the hour before. We divided that ratio by the same ratio for all docks in the city, and pooled over episodes. This \emph{lift} is 1 when there is no effect. The opposite of a switch appeared. In the development period, the pickup lift was 0.90 and the return lift 0.92 over 37 episodes; in the holdout, 0.97 and 0.91 over 59. Docks near the subway are mostly in Manhattan, so we added a second control after seeing this result: docks within 400~m of \emph{other} subway platforms. The pickup lift barely moved: 0.89 in the development period (95\% episode bootstrap 0.84 to 0.93) and 0.95 in the holdout (0.85 to 1.06, which includes no change). Against this control, pickups near episodes that matched an MTA alert were consistently a little lower than near episodes that did not (0.87 to 0.91 against 0.92 to 1.11 across the four sets), but the groups overlap. Episodes overlap in time and docks, so the bootstrap intervals are too narrow, and one evening supports a description, not a causal claim. One possible reading, which we did not test, is that fewer trains bring fewer riders who take a bike for the last mile.
 
@@ -333,7 +355,7 @@ The recording covers one Friday afternoon and evening in December; weather, seas
 %======================================================================
 \section{Conclusion}
 
-\todo{Fill in after the final replay: ``Tracking how fast each station is draining gives crews X more minutes of warning than waiting until only one or two bikes are left, at Y\% precision versus Z\%.''}
+Tracking how fast each station is draining gave crews about 3 more minutes of warning (median 10 vs.\ 7) than waiting until only one or two bikes are left, at 9\% precision versus 19\%, and it caught no more empty-outs (26\% vs.\ 29\%). On this data the simple rule is the better default, and the drain rate is worth adding only where a few extra minutes matter more than false alarms. Tuning both rules on the same Friday narrows the gap but does not close it (F1 0.26 vs.\ 0.37); \tbd{weekday holdout}. The subway extension shows the same tool at work on a different kind of signal: events that fail to happen, found with event-time timers.
 
 \paragraph{Reproducibility.} The code, the Citi Bike recording (as source material for this report; the subway recording is not distributed), the parameters and the commands to replay and evaluate it are in the project repository. Software: Spark 4.3.0, Scala 2.13.18, sbt 2.0.12, Java 21, Python 3 for the recorder and charts. \todo{Repository URL, if made public.}
 

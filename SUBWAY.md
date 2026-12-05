@@ -2,7 +2,7 @@
 
 John Chester | NYC Live, phase 2 | First version 12/4/2026
 
-> **Draft.** Results are from the live run's output, scored on 12/4–12/5; **[TBD]** marks what is still to come. This builds on phase 1 (`README.md`) and uses the same tool, Spark Structured Streaming. It is not affiliated with or endorsed by the MTA or Citi Bike.
+> **Draft.** Results are from the live run's output, scored on 12/4–12/5; Later weekdays are still being recorded. This builds on phase 1 (`README.md`) and uses the same tool, Spark Structured Streaming. It is not affiliated with or endorsed by the MTA or Citi Bike.
 
 ## Summary
 
@@ -38,7 +38,7 @@ The idea is simple. A disruption shows up as **trains that should have come and 
 
 **Recording.** `recorder/record_subway.py` (Python standard library only) fetches the 8 protobuf feeds every 30 s. It decodes them with a small protobuf reader written for the few GTFS-realtime fields we use, so nothing has to be installed. It writes one gzipped JSON-lines file per fetch, one row per train, the same way as phase 1: temporary name, then an atomic rename. About 850 trains per snapshot, 48 KB per file, about 140 MB per day.
 
-**[TBD]** Recording used: 12/4/2026 5:58 pm to __ ET, __ snapshot files, __ gaps (`data/subway/MANIFEST.txt`).
+**Recording used:** 12/4/2026 5:58 pm to 12:15 am ET (scored through 11:55 pm): 754 snapshot files, none more than 60 s apart (`data/subway/MANIFEST.txt`, not published). The recorder kept running; a computer restart left a 3-minute gap at 1:14 am on 12/5, after this window.
 
 ## Method
 
@@ -174,10 +174,11 @@ Run 12/4 21:36 to 12/5 00:10 on the fixed jar, 172 snapshots (17:58 to 19:23), `
 | 1. Batch size | 1 file per batch (173 batches) vs 60 (4 batches); the timer design above | **Identical**: 16,965 passages, 15,906 gap rows, 233 incident windows; 948 vs 948 flags |
 | 2. Replay = live | Replay vs `out\subway-live`, rows up to 19:03 | **Identical**: 13,172 passages, 12,663 gap rows, 210 incident windows |
 | 3. Crash recovery | Replay killed after passages batch 39, restarted from its checkpoint | **Identical**; resumed at batch 40 |
+| 3b. Crash in the gap tracker | Replay killed during gaps batch 200 (JVM force-killed, confirmed gone), restarted from its checkpoint | **Identical**; gaps resumed at batch 200 and finished at 685 |
 
 Caveats, from the review:
 - **Test 2 is really a second batch-size test.** The live job restarted at 21:25 with the fixed jar and processed everything before then in one large catch-up batch. The truly live run (19:24–21:25, `out\subway-live-v3`) used the pre-fix code.
-- **Test 3 above recovers only query 1.** Replay runs the queries one after another, so a kill counted in `passages` batches lands while query 1 is running, and the gap tracker's state is never restored from a checkpoint. The script now takes `-CrashQuery gaps` (the default) to kill it during the gaps query instead. **[TBD]** That rerun's result.
+- **Test 3 above recovers only query 1.** Replay runs the queries one after another, so a kill counted in `passages` batches lands while query 1 is running, and the gap tracker's state is never restored from a checkpoint. The script now takes `-CrashQuery gaps` (the default) to kill it during the gaps query instead. Rerun on 12/5 (row 3b): the JVM was killed during gaps batch 200, the restart resumed the gap tracker from its checkpoint at batch 200, and passages, gaps and incidents were identical to the uninterrupted run (`results/subway/subway-tests.txt`).
 - **The kill is now checked.** The script used to print "killed" without checking. It now finds the JVM writing the crash folder, kills it, confirms it is gone, and fails otherwise. In the run above, the first run did stop: its log ends at batch 39, and only the restart's JVM was alive.
 - **The script now fails loudly.** Any failed replay, missing or non-identical comparison, or empty comparison is listed at the end and makes it exit with code 1.
 

@@ -1,0 +1,7 @@
+emptied_by,ended_by,empty_outs,median_minutes_empty,p90_minutes_empty
+disabled,reactivated,77,1.0,1.0
+disabled,riders,60,14.5,64.0
+disabled,still empty at end,10,,
+riders,riders,500,13.0,82.1
+riders,still empty at end,38,,
+riders,reactivated,9,54.0,139.0

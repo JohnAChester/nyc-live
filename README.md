@@ -2,13 +2,13 @@
 
 John Chester | CISC 5950 Big Data Computing | Practical Project | December 2026
 
-> **Draft.** Sections marked **[TBD]** are filled in after the full recording (through the 12/4 evening rush) is replayed.
+> Results are from the final replay of Friday 12/4/2026, 2:44 pm to midnight. The subway extension is in `SUBWAY.md`.
 
 ## Summary
 
 Citi Bike stations regularly run out of bikes, and crews drive vans to rebalance them. A warning only helps if it arrives before the station is empty, so this is a streaming problem. Using **Spark Structured Streaming** (Scala), I built a job that reads the live Citi Bike station feed, tracks every station's bike count, and alerts when a station is projected to run empty within 20 minutes. I compare it with a simple baseline ("2 or fewer bikes left"), using a recording of the live feed I made myself.
 
-**[TBD]** Headline result: precision / recall / median warning time for the drain-rate rule vs the baseline.
+**Result.** On Friday afternoon and evening the simple baseline was better: its alerts were right 19% of the time vs 9%, and it caught 29% of empty-outs vs 26%. The drain-rate rule's only advantage was earlier warning when it was right: a median of 10 minutes vs 7.
 
 ## What this project measures, and why
 
@@ -100,7 +100,7 @@ In the first 89 minutes, 73 of the 86 jumps of 5+ bikes were disabled bikes bein
 - every 60 s it saves one gzipped JSON-lines file with every station's status (about 62 KB per file)
 - it writes under a temporary name and renames when done, so Spark never reads a half-written file
 
-**[TBD]** Recording used: Friday 12/4/2026, 2:44 pm to __ pm ET, __ snapshot files, __ gaps (`data/MANIFEST.txt` lists every file with its SHA-256).
+**Recording used:** Friday 12/4/2026, 2:44 pm to 11:59 pm ET: 557 snapshot files, none more than 90 s apart (`out/final/input`, prepared by `recorder/prepare_replay.py`; its manifest with every file's SHA-256 is copied to `results/citibike/MANIFEST-final-input.txt`). The recorder kept running after that; the later days are held out for the parameter sweep (`PLAN.md` section 5b).
 
 **License.** The data is used under the Citi Bike Data License Agreement (https://citibikenyc.com/data-sharing-policy, checked 12/4/2026):
 - It allows use, analysis and distribution of the data for any lawful purpose.
@@ -116,7 +116,7 @@ In the first 89 minutes, 73 of the 86 jumps of 5+ bikes were disabled bikes bein
 | 3 | Event time = the snapshot's time (`last_updated` of the feed) | The feed often changes a station's bike count without changing its `last_reported`: 12% of changes in the first 16 minutes |
 | 4 | Drop a station's reading if the same snapshot is seen twice; drop snapshots more than 10 min late (watermark) | Protects against duplicated or late files |
 
-**[TBD]** Row counts after each step.
+**Row counts** (final replay): 1,403,640 station readings in 557 snapshots; 1,356,128 (2,460 stations) after steps 1–2; no repeats or late snapshots dropped in step 4. They contain 113,996 changes in a station's bike count.
 
 ## 3. Method
 
@@ -222,43 +222,67 @@ The first run of these tests failed tests 1, 2 and 4, which was the most useful 
 
 Fix: de-duplicate only repeats of the *same* snapshot. Every test then passed. Without these tests I would have reported results that silently depended on batch boundaries.
 
-## 6. Results [TBD]
+## 6. Results
 
-- Precision / recall / F1 / lead time, drain rate vs baseline, with 95% intervals (`results/summary.csv`)
-- The same without van-like drops and quiet stations
-- By hour of day (`results/by_hour.csv`), especially 5–7 pm
-- By bikes at alert time (`results/by_bikes_at_alert.csv`) and which rule caught which empty-outs (`results/overlap.csv`)
-- Processing time per batch (`progress.jsonl`)
+Final replay of Friday 12/4, 2:44 pm to midnight (`out/final/input`, 557 snapshots; replayed at 60 files per batch). Empty-outs are scored from 3:05 pm (after 20 minutes of warm-up), alerts until 11:39 pm. All numbers are in `results/citibike/` (`summary.csv`, `by_hour.csv`, `by_bikes_at_alert.csv`, `overlap.csv`); charts are made by `charts/make_charts.py` (section 4).
 
-### Charts (preliminary: 2:45 to about 5:15 pm only)
+| | Drain-rate rule | Baseline: 2 or fewer bikes |
+|---|---|---|
+| Alerts | 3,698 | 1,115 |
+| Precision (95% interval) | **0.09** (0.08–0.10) | **0.19** (0.17–0.21) |
+| Recall (95% interval), of 694 empty-outs | 0.26 (0.23–0.30) | 0.29 (0.26–0.33) |
+| F1 | 0.13 | 0.23 |
+| Lead time of correct alerts, median (middle half) | **10 min** (6–14) | 7 min (3–12) |
+| Correct alerts with 10+ min warning | 54% | 32% |
 
-These charts come from a replay of the first 153 snapshots, before the evening rush. They show what the final charts will look like; the numbers change when the full recording is replayed. Made by `charts/make_charts.py` (section 4).
-
-**Which rule warns better?** Both rules catch about the same share of empty-outs (recall 0.21 vs 0.23, intervals overlap). The baseline's alerts are right more often (precision 0.18 vs 0.11).
+**Which rule warns better?** The baseline. It catches slightly more empty-outs (0.29 vs 0.26, intervals overlap), and its alerts are right twice as often (0.19 vs 0.09).
 
 ![Precision and recall of the two rules, with 95% intervals](results/charts/rules_precision_recall.png)
 
-**How much warning?** When the drain-rate rule is right, it warns earlier: median 11 minutes vs 8.
+**How much warning?** When the drain-rate rule is right, it warns earlier: median 10 minutes vs 7, and 54% of its correct alerts give 10 or more minutes vs 32%. Of the 694 empty-outs, both rules caught 164, only the drain-rate rule 19, only the baseline 40, and neither 471 (68%). On the 164 caught by both, the drain-rate rule's first alert was no earlier in the median case: its longer median lead comes from which empty-outs it catches, not from earlier warnings on the same ones.
 
 ![Lead time of correct alerts, median and middle half](results/charts/rules_lead_time.png)
 
-**Where the drain-rate rule loses precision.** At 1–2 bikes left, both rules score 0.18. The drain-rate rule's extra alerts at 3 or more bikes are right only 9% of the time. That is the price of the earlier warning.
+**Where the drain-rate rule loses precision.** At 1–2 bikes left, the rules are equally precise (0.18 vs 0.19). The drain-rate rule's other 2,990 alerts, at 3 or more bikes, are right only 6.5% of the time.
 
 ![Precision by bikes left when the alert fired](results/charts/precision_by_bikes.png)
 
-**One warning, start to finish.** A station near Hudson Yards drains steadily from 4 pm. The drain-rate rule fires at 11 bikes with about 19 minutes to go; the station runs empty 20 minutes later. The low-count rule could not have fired until about 4:47 pm.
+**Repeated alerts (found after the results).** A rule re-arms once its station has 4 or more bikes (`rearm`). That works for the baseline, which fires at 2 or fewer. But the drain-rate rule usually fires above 4 bikes, so it re-arms at once and fires again at the next reading while the projection holds: its 3,698 alerts are 1,607 separate warnings (runs with no gap over 2 minutes). This only affects precision; recall and lead time look at whether and when an empty-out was first warned of. Scored per warning from its first alert (a check chosen after seeing the results), the drain-rate rule's precision is 0.13 (0.11–0.14) vs 0.19, so the ranking holds. I then fixed the rule so it also waits for its projection to clear before re-arming (`Armed.next`, unit-tested in `src/test/scala/ArmedTest.scala`) and replayed Friday with it: 1,582 alerts, precision 0.12 (0.11–0.14), recall 0.26, F1 0.17, median lead 8 minutes. The numbers above stay as reported, since the rule was fixed after they were seen; the sweep below uses the fixed rule.
 
-![Bike count at W 34 St & Hudson Blvd E with the alert and the empty-out marked](results/charts/station_example.png)
+**Parameter sweep (development day only).** `PLAN.md` section 5b fixed the sweep and its holdout before it ran; the re-arm fix was added to the plan before the first sweep run. All 32 drain-rate settings and 3 baseline settings were replayed on Friday (`results/citibike/sweep/sweep-friday.csv`), and the best of each by F1 is chosen:
 
-**Citywide activity**, from the streaming window query (section 3.1). Riders return slightly more bikes than they take all afternoon.
+| | Drain rate, default (fixed rule) | Drain rate, chosen | Baseline, default | Baseline, chosen |
+|---|---|---|---|---|
+| Setting | window 15, horizon 20 | window 15, **horizon 10** | 2 or fewer bikes | **1 bike** |
+| Alerts | 1,582 | 699 | 1,115 | 665 |
+| Precision | 0.12 (0.11–0.14) | 0.26 (0.23–0.29) | 0.19 (0.17–0.21) | **0.38** (0.34–0.41) |
+| Recall | 0.26 (0.23–0.30) | 0.26 (0.23–0.30) | 0.29 (0.26–0.33) | **0.37** (0.33–0.40) |
+| F1 | 0.17 | 0.26 | 0.23 | **0.37** |
+| Median lead | 8 min | 6 min | 7 min | 4.5 min |
+
+A shorter horizon doubles the drain-rate rule's precision at the same recall; the window and the data needed to fit a rate matter little (`minReadings`/`minSpanMin` 3/5 and 5/10 tie exactly at the best setting, so the default 3/5 is kept). The baseline does best alerting at 1 bike, and catches more empty-outs that way, not fewer: a station that sits at 2 bikes for more than 20 minutes before emptying uses up its one alert too early. Even tuned, the drain-rate rule trails the tuned baseline on Friday, and both tuned rules give less warning. These are choices on the development day, so they flatter both rules; the honest test is the holdout (Monday 12/7 and Tuesday 12/8), scored once with the three settings above. **[TBD after Tuesday's recording.]** The 20-minute horizon isn't what hurts it either: only 8.6% of its alerts are followed by an empty-out 20–40 minutes later (10% for the baseline), and 76% by none within an hour.
+
+**By hour and by cause.** Both rules do best in the evening rush. From 5 to 7 pm the drain-rate rule's recall is 0.33 and 0.42 by hour vs 0.37 and 0.49, at precision 0.07–0.11 vs 0.18–0.29. After 10 pm few stations run empty (34 empty-outs) and recall falls to 0.13 or less for both. Counting only the 547 empty-outs whose last drop was riders (not bikes marked disabled) raises recall to 0.30 and 0.33; the ranking is unchanged. Leaving out quiet stations changes nothing.
+
+**One warning, start to finish.** 9 Ave & W 33 St drains steadily from 5:45 pm. The drain-rate rule first fires at 5:58 pm with 19 bikes (projecting 18 minutes) and fires again at most readings after that. The station runs empty at 6:45 pm, so every alert before 6:25 counts as a false alarm under the 20-minute horizon. The first alert inside it, at 5 bikes with about 11 minutes projected, gives 20 minutes of warning. The baseline fires at 6:36 pm, 9 minutes ahead.
+
+![Bike count at 9 Ave & W 33 St with the alert and the empty-out marked](results/charts/station_example.png)
+
+**Citywide activity**, from the streaming window query (section 3.1). Per 15 minutes, riders returned about 1,670 bikes and took about 1,430 on average.
 
 ![Bikes taken and returned by riders per 15 minutes](results/charts/citywide_riders.png)
 
-**Operator activity.** Hundreds of bikes per 15 minutes are marked disabled or come back into service; vans add only a handful. So far no false alarm is explained by a van refill (0 "rescued" alerts for either rule); the alerts followed by a bike coming back into service are counted separately.
+**Operator activity.** About 400 bikes per 15 minutes are marked disabled and 210 come back into service, while vans refilled stations only 16 times all evening. No false alarm of either rule is explained by a van refill (0 "rescued" alerts).
 
 ![Bikes marked disabled, back in service, and added by vans per 15 minutes](results/charts/citywide_operator.png)
 
-## 7. Conclusion [TBD]
+**Processing time.** In the live run on Friday evening (`out/live/progress.jsonl`), a one-minute batch of about 2,400 rows took a median of 5.2 s (90th percentile 7.4 s); the windowed query took another 4.3 s in the same JVM.
+
+## 7. Conclusion
+
+Tracking how fast each station is draining gave crews about **3 more minutes of warning** (median 10 vs 7) than waiting until only 1–2 bikes are left, at **9% precision versus 19%**, and it caught no more empty-outs (26% vs 29%). On this Friday the simple rule is the better default; the drain rate is worth adding only where a few extra minutes matter more than false alarms. Two-thirds of empty-outs were caught by neither rule: many stations empty in a burst that no 15-minute trend foresees.
+
+The parameter sweep (section 6) narrows the gap on Friday but doesn't close it: tuned, the drain-rate rule reaches F1 0.26 against 0.37 for the tuned baseline. The weekday holdout decides whether that holds.
 
 ## 8. Experience with Spark Structured Streaming
 
@@ -275,9 +299,9 @@ These charts come from a replay of the first 153 snapshots, before the evening r
 - **The file source orders files by modification time,** not by name. That's fine live, but a trap for replaying a copied recording.
 - **Windows:** checkpoints need `hadoop.dll` and `winutils.exe`. Every run ends with a harmless "failed to delete temp dir" error. `cmd` splits `key=value` arguments at the `=`.
 - **Spark 4 turns ANSI SQL on by default:** a division by zero (a rule with no alerts yet) is an error, not `NULL`. Use `try_divide`.
-- **Weight:** about 5 s to start and about 2 s per one-minute batch for about 2,500 rows. That's fine for a one-minute feed, but it's far more machinery than 40 rows/second needs. The same code would only start to pay off at the scale of every GBFS bike-share system in the world.
+- **Weight:** about 5 s to start and a median 5.2 s per one-minute batch of about 2,400 rows in the live run (section 6). That's fine for a one-minute feed, but it's far more machinery than 40 rows/second needs. The same code would only start to pay off at the scale of every GBFS bike-share system in the world.
 
-**[TBD]** Overall verdict.
+**Verdict.** The tool fit the problem: the same code ran live and as a replay, the tests compared outputs row for row, and checkpoints made crash recovery free. Its costs were weight and a few ordering traps that only the tests exposed. The method fit less well than I hoped (section 7).
 
 ## 9. Limitations
 

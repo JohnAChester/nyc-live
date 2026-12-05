@@ -142,6 +142,8 @@ The main results use the parameters fixed above. The sweep asks whether other se
 - The **task**: EvaluateAlerts' `horizonMin` stays 20, so a hit is still an empty-out within 20 minutes whatever the alert threshold.
 - `rearm` 4, `watermarkMin` 10, `maxStaleMin` 30 and `refillMin` 5.
 
+**Amended 12/5/2026 ~3 am, before any sweep run:** the drain-rate rule re-armed whenever its station had `rearm` bikes, so it fired again at every reading while its projection held (found after the main results; README section 6). It now also waits for its projection to clear (`Armed.next`, tested in `src/test/scala/ArmedTest.scala`). The sweep, the default drain-rate setting it is compared with, and the holdout all use the fixed rule. The baseline is unchanged.
+
 **Periods:**
 - **Development: Friday 12/4**, scored 3:04 pm (after the 20-minute warm-up) to midnight, on the frozen copy in `out/final/input`.
 - **Holdout: Monday 12/7 and Tuesday 12/8**, whole days, if the recording runs through them; weekday against weekday.

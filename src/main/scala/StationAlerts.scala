@@ -82,8 +82,21 @@ object ChangeCause {
   }
 }
 
-/** Which alert rules may fire again (each re-arms once the station has `rearm` bikes). */
+/** Which alert rules may fire again. A rule re-arms once the station has `rearm` bikes
+ *  and the rule's own condition no longer holds. */
 case class Armed(drain: Boolean, low: Boolean)
+
+object Armed {
+  /** Arming before a reading is checked. `drainHolds`: the drain-rate projection says the
+   *  station empties within the horizon. Without the `drainHolds` check (before 12/5/2026)
+   *  the drain rule, which usually fires above `rearm` bikes, re-armed at once and fired
+   *  again at every reading while its projection held. The low-count rule needs no such
+   *  check: it fires at `low` bikes or fewer, below `rearm`. */
+  def next(prev: Option[Armed], bikes: Int, drainHolds: Boolean, rearm: Int): Armed = {
+    val a = prev.getOrElse(Armed(drain = false, low = false))
+    if (bikes >= rearm) Armed(drain = a.drain || !drainHolds, low = true) else a
+  }
+}
 
 case class Params(
     windowMin: Int = 15,     // drain rate is fitted over this many minutes of reports
@@ -171,10 +184,10 @@ class StationTracker(p: Params) extends StatefulProcessor[String, Reading, Stati
 
         // First report for a station: arm only if it starts well stocked, so stations
         // that are already low when recording starts don't all alert at once.
-        var a = if (r.bikes >= p.rearm) Armed(drain = true, low = true)
-                else arm.getOrElse(Armed(drain = false, low = false))
+        val drainHolds = r.bikes >= 1 && drain > 0 && toEmpty <= p.horizonMin
+        var a = Armed.next(arm, r.bikes, drainHolds, p.rearm)
 
-        if (a.drain && r.bikes >= 1 && drain > 0 && toEmpty <= p.horizonMin) {
+        if (a.drain && drainHolds) {
           out += StationEvent("alert", "drain_rate", stationId, r.time, r.bikes, 0, drain, toEmpty, n, 0, 0, "")
           a = a.copy(drain = false)
         }
