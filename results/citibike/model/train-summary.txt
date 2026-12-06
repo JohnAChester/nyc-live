@@ -1,0 +1,40 @@
+Readings: out\model\fri, 2026-12-04 15:04:29.0 to 2026-12-04 23:39:29.0 (NYC time), 1177463 rows, 456 empty-outs after the warm-up
+Readings: out\model\sat\features, 2026-12-05 00:20:29.0 to 2026-12-05 23:38:35.0 (NYC time), 3119288 rows, 1367 empty-outs after the warm-up
+Rows: 4296751, of which 33960 (0.79%) have an empty-out within 20 minutes
+reference, fewer bikes (training rows): area under precision-recall curve 0.035, under ROC curve 0.867
+reference, fewest bikes in 30 min (training rows): area under precision-recall curve 0.033, under ROC curve 0.884
+logistic (training rows): area under precision-recall curve 0.105, under ROC curve 0.910
+gbt (training rows): area under precision-recall curve 0.211, under ROC curve 0.945
+Logistic regression coefficients (original feature units; the features are correlated, so single coefficients are not interpretable):
+  bikes             -0.01403
+  ebikes            -0.01123
+  docks             +0.01330
+  disabled          +0.02831
+  fill              -1.16787
+  drain_5           +0.14104
+  drain_15          -0.59818
+  drain_30          +0.55705
+  delta_5           -0.03945
+  delta_15          +0.02577
+  delta_30          -0.01770
+  to_empty_15       -0.01588
+  changes_15        +0.09054
+  min_since_change  -0.01362
+  min_bikes_30      -0.01524
+  intercept         -2.76529
+Gradient-boosted trees, feature importance:
+  min_bikes_30      0.324
+  changes_15        0.156
+  delta_30          0.129
+  to_empty_15       0.095
+  bikes             0.076
+  fill              0.055
+  drain_30          0.045
+  delta_5           0.024
+  drain_5           0.022
+  docks             0.020
+  drain_15          0.013
+  ebikes            0.012
+  min_since_change  0.010
+  delta_15          0.010
+  disabled          0.009

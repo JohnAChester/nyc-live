@@ -1,0 +1,2 @@
+# Spark checks model files against their .crc checksums: never convert line endings
+results/citibike/model/** -text

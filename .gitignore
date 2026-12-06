@@ -7,3 +7,6 @@ target/
 project/target/
 project/project/
 .bsp/
+
+# Trained MLlib models keep their weights in data/ folders
+!results/citibike/model/*/data/
