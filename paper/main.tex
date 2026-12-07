@@ -1,8 +1,11 @@
-% CISC 5950 practical project paper, short version (about 3 pages). Compile with pdfLaTeX + BibTeX (see Makefile).
+% CISC 5950 practical project paper (about 4 pages). Compile with pdfLaTeX + BibTeX (see Makefile).
 
 \documentclass[sigconf,nonacm]{acmart}
 
 \usepackage{xcolor}
+\usepackage{array}
+% ragged-right paragraph column, so narrow cells don't stretch their spaces
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
 \usepackage{tikz}
 \usetikzlibrary{positioning,arrows.meta}
 \newcommand{\tbd}[1]{\textcolor{red}{[#1]}}
@@ -12,7 +15,7 @@
 
 \begin{document}
 
-\title{Early Warning for Empty Citi Bike Stations with Spark Structured Streaming}
+\title{Early Warning from Live NYC Transit Feeds with Spark Structured Streaming}
 
 \author{John Chester}
 \affiliation{%
@@ -23,137 +26,254 @@
 \renewcommand{\shortauthors}{Chester}
 
 \begin{abstract}
-Citi Bike stations regularly run out of bikes, and rebalancing crews need warning before it happens. We built a Spark Structured Streaming job that reads the live Citi Bike station feed every minute, keeps per-station state, and alerts when a station is likely to be empty within 20 minutes. On a recorded Friday, the simple rule ``alert at one bike left'' beat a drain-rate projection (F1 0.45 vs.\ 0.32, both tuned) and a gradient-boosted model scored inside the stream (0.38). A second job on the same tool flags subway disruptions as trains that fail to arrive, and a route-alert model trained on four days of its output is \tbd{holdout result}. Structured Streaming fit the problem well: one code path ran live and as an exact replay, and checkpoints made crash recovery free, at the cost of weight and a few ordering traps.
+New York's transit systems publish live feeds that describe only the present: how many bikes a Citi Bike station holds now, and where each subway train is now. Operators, however, need warning while there is still time to act. In this paper, we use Spark Structured Streaming to ask the same question of two such feeds: can a model scored inside the stream warn earlier or more accurately than a simple rule? Specifically, we predict which Citi Bike stations will run empty within 20 minutes, and which subway routes will receive a new unplanned MTA alert within 30 minutes. For each task, we compare a hand-written rule with logistic regression and gradient-boosted trees, trained with MLlib on recorded weekend data and scored once on a weekday holdout. \tbd{Holdout result for each task.} Structured Streaming fit the shape of both problems rather than their size: per-key state, event-time timers and exact replay made the system reproducible with little code, at the cost of start-up weight and a few ordering traps.
 \end{abstract}
 
-\keywords{stream processing, Spark Structured Streaming, bike sharing, stateful processing}
+\keywords{stream processing, Spark Structured Streaming, stateful processing, bike sharing, public transit}
 
 \maketitle
 
 %======================================================================
-\section{Problem and Data}
+\section{Introduction}\label{sec:intro}
 
-When a Citi Bike station runs empty, riders walk away, and a van needs time to arrive: a useful warning gives a crew about 10 minutes. We ask whether a streaming job can warn 20 minutes ahead, and whether it beats the rule a dispatcher would use, an alert when only one or two bikes are left.
+When a Citi Bike station runs empty, riders walk away, and a rebalancing van needs about 10 minutes to respond. When a subway line breaks down, riders learn of it from the MTA's service alerts, which a person writes and posts after the fact. In both cases, the public feed reports what is true now, and the useful question is what will be true soon.
 
-The data is Citi Bike's public GBFS station feed \cite{gbfs}, refreshed every 60 seconds. Citi Bike publishes no history of it, so we recorded it ourselves, one gzipped snapshot of every station per minute. The main recording runs from Friday, December~4, 2026, 2:44~pm to midnight: 557 snapshots and 1.4 million station readings, of which 1.36 million (2,460 stations) remain after dropping stations that are not renting or report stale data. The data is used under the Citi Bike Data License Agreement \cite{citibikelicense}, as source material for this report only.
+In this paper, we study whether a streaming job can answer that question for both feeds. The tool is Spark Structured Streaming~\cite{armbrust2018structured}, and it is the paper's one tool: MLlib appears only as a library the streaming job calls to score a model. We chose the use case because it needs exactly what the tool provides: memory per station or route across updates, event time, tolerance for late or repeated data, recovery after a crash, and timers that fire when expected input does \emph{not} arrive. The volume, by contrast, is small (about 40 station updates per second), and the job runs in local mode on a laptop. Thus the streaming features, not the data size, are the reason for the tool.
+
+For each feed, we ask whether a model running inside the stream beats a simple rule that an operator would already use. \tbd{The answer in two lines.}
+
+This paper is organized as follows. In Section~\ref{sec:data}, we describe the two feeds and how we recorded them. In Section~\ref{sec:system}, we describe the streaming system, and in Section~\ref{sec:tasks}, the two prediction tasks. In Section~\ref{sec:eval}, we describe the evaluation and the decisions behind it, and in Section~\ref{sec:results}, we present the results. Section~\ref{sec:experience} evaluates our experience with the tool, and Section~\ref{sec:conclusion} concludes. Finally, Section~\ref{sec:repro} gives what is needed to reproduce the work.
 
 %======================================================================
-\section{Why Structured Streaming}
+\section{Data}\label{sec:data}
 
-A warning is only worth anything while the empty-out is still ahead, so the job must run as the data arrives. It also needs what Structured Streaming \cite{armbrust2018structured} provides: per-station memory across updates, event time, handling of late or duplicate snapshots, and recovery after a crash. The volume does not justify Spark: the feed is about 40 station updates per second, and the job runs in local mode on a laptop, so Spark's scale-out goes unused. The streaming features, not the data size, are the reason for the tool.
+Neither source publishes a history of its live feed, so we recorded both ourselves (Table~\ref{tab:data}). The recordings are the dataset. Each recorder is a short Python script using only the standard library; it writes one gzipped JSON-lines file per fetch, first under a temporary name and then renamed, so Spark never reads a half-written file.
+
+\begin{table}[t]
+  \caption{The two recorded feeds, from Friday, December~4 to Tuesday, December~8, 2026 (times ET).}
+  \label{tab:data}
+  \small
+  \setlength{\tabcolsep}{3pt}
+  \begin{tabular}{@{}L{14mm}L{31mm}L{31mm}@{}}
+    \toprule
+    & Citi Bike & NYC subway \\
+    \midrule
+    Source & GBFS station status and station information~\cite{gbfs} & 8 GTFS-realtime trip feeds, the alerts feed, and the static timetable~\cite{gtfsrt} \\
+    A snapshot & bikes, e-bikes, docks and status of about 2,460 active stations & each train's next stops and position; every posted alert \\
+    Recorded & every 60\,s & trips every 30\,s, alerts every 60\,s \\
+    License & usable as source material in non-commercial reports~\cite{citibikelicense} & free to use, but not to republish modified~\cite{mtaterms} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+The streaming jobs clean the data as they read it. For Citi Bike, they keep stations that are installed and renting, drop stations whose last report is more than 30 minutes old, and take event time from the snapshot rather than from each station's report time, since the feed often changes a station's count without changing its report time. For the subway, a train is taken to have passed a platform when it leaves that stop's list of upcoming trains.
 
 %======================================================================
-\section{The Streaming Job}
+\section{System}\label{sec:system}
 
 \begin{figure*}[t]
   \centering
   \small
   \begin{tikzpicture}[
-      node distance=4mm and 6mm,
-      src/.style={draw=black!45, rounded corners=2pt, fill=black!4, align=center, inner sep=3pt, minimum height=12mm, text width=22mm},
-      q/.style={draw=blue!60!black, rounded corners=2pt, fill=blue!7, align=center, inner sep=3pt, minimum height=12mm, text width=40mm},
-      b/.style={draw=orange!70!black, rounded corners=2pt, fill=orange!10, align=center, inner sep=3pt, minimum height=12mm, text width=24mm},
-      st/.style={draw=black!45, dashed, rounded corners=2pt, align=center, inner sep=3pt, text width=26mm, font=\footnotesize},
+      node distance=4mm and 5mm,
+      src/.style={draw=black!45, rounded corners=2pt, fill=black!4, align=center, inner sep=3pt, minimum height=11mm, text width=22mm},
+      q/.style={draw=blue!60!black, rounded corners=2pt, fill=blue!7, align=center, inner sep=3pt, minimum height=11mm, text width=44mm},
+      b/.style={draw=orange!70!black, rounded corners=2pt, fill=orange!10, align=center, inner sep=3pt, minimum height=11mm, text width=24mm},
+      st/.style={draw=black!45, dashed, rounded corners=2pt, align=center, inner sep=3pt, text width=24mm, font=\footnotesize},
       a/.style={-{Stealth[length=2mm]}, black!70}]
-    \node[src] (gbfs) {GBFS station status\\(every 60\,s)};
-    \node[src, right=of gbfs] (rec) {Recorder: one\\gzipped file per minute};
-    \node[q, right=of rec] (q1) {\textbf{Q1 station events}\\file source, watermark; \code{transformWithState} per station (RocksDB): rules, features, MLlib model};
-    \node[q, right=of q1, text width=26mm] (q2) {\textbf{Q2 citywide activity}\\15-min windows sliding 5 min};
-    \node[b, right=of q2] (ev) {\textbf{EvaluateAlerts}\\(batch) precision, recall, lead time};
-    \node[st, above=3mm of rec] (info) {station info\\(stream--static join)};
-    \node[st, below=3mm of rec] (model) {MLlib model\\(trained in batch)};
-    \draw[a] (gbfs) -- (rec);
-    \draw[a] (rec) -- (q1);
-    \draw[a] (q1) -- (q2);
-    \draw[a] (info.east) -| ([xshift=-8mm]q1.north);
-    \draw[a] (model.east) -| ([xshift=-8mm]q1.south);
-    \draw[a] ([xshift=8mm]q1.north) -- ++(0,4mm) -| (ev.north);
+    % Citi Bike row
+    \node[src] (gbfs) {\textbf{Citi Bike}\\station status\\(GBFS,\\every 60\,s)};
+    \node[src, right=of gbfs] (rec1) {Recorder: one\\file per minute};
+    \node[q, right=of rec1] (b1) {\textbf{Station tracker}: \code{transformWithState} per station (RocksDB): two rules, 15 features, MLlib model};
+    \node[b, right=of b1] (e1) {\textbf{Evaluation}\\(batch) against later empty-outs};
+    % subway row
+    \node[src, below=7mm of gbfs] (gtfs) {\textbf{MTA subway}\\train positions\\(GTFS-rt,\\every 30\,s)};
+    \node[src, right=of gtfs] (rec2) {Recorder: one\\file per fetch};
+    \node[q, right=of rec2] (s1) {\textbf{Platform flags}: passages per platform; event-time timer at twice the scheduled gap};
+    \node[q, right=of s1, text width=34mm] (s2) {\textbf{Route tracker}: per route and direction, 13 features every 5 min, MLlib model};
+    \node[b, right=of s2, text width=20mm] (e2) {\textbf{Evaluation}\\(batch) against new MTA alerts};
+    \node[st, below=3mm of rec2] (tt) {scheduled gaps (batch,\\from the MTA timetable)};
+    \draw[a] (gbfs) -- (rec1); \draw[a] (rec1) -- (b1); \draw[a] (b1) -- (e1);
+    \draw[a] (gtfs) -- (rec2); \draw[a] (rec2) -- (s1); \draw[a] (s1) -- (s2); \draw[a] (s2) -- (e2);
+    \draw[a] (tt.east) -| (s1.south);
   \end{tikzpicture}
-  \caption{The pipeline. Each query reads the previous one's Parquet output as a stream. The same code runs live (processing-time trigger) or as a replay (\code{AvailableNow}); a batch job scores the alerts afterwards.}
-  \Description{Block diagram: GBFS feed, recorder, query 1 station events with per-station state, query 2 citywide windows, and the batch evaluator. Station info and the MLlib model feed query 1.}
+  \caption{The two pipelines. Each stateful query reads files (or the previous query's Parquet output) as a stream. The same code runs live (processing-time trigger) or as a replay of a recording (\code{AvailableNow}); a batch job scores the alerts afterwards.}
+  \Description{Two rows of boxes. Top: Citi Bike station status feed (GBFS), recorder, station tracker, evaluation. Bottom: MTA subway train feed (GTFS-realtime), recorder, platform flags (fed by timetable gaps), route tracker, evaluation.}
   \label{fig:pipeline}
 \end{figure*}
 
-The job is written in Scala on Spark 4.3.0 (Figure~\ref{fig:pipeline}). The recorder writes each snapshot under a temporary name and renames it when complete, so Spark never reads a partial file. Query~1 reads the folder with the file source, cleans the readings, and drops snapshots more than 10 minutes late with a watermark. It then groups by station into \code{transform\brk With\brk State}, Spark~4's per-key state API \cite{sparkdocs}, backed by RocksDB, which keeps each station's recent readings and an ``armed'' flag per rule and can emit an alert at every reading. Query~2 reads Query~1's output as a second stream and counts citywide bike changes in sliding event-time windows.
+The system is written in Scala on Spark~4.3.0 (Figure~\ref{fig:pipeline}). Both pipelines follow the same pattern: the file source reads the recorder's folder, a watermark drops snapshots more than 10 minutes late, and the core of the job is \code{transform\brk With\brk State}, Spark~4's newer API for arbitrary per-key state~\cite{sparkdocs}, backed by the RocksDB state store.
 
-\paragraph{The two rules.} The \emph{drain-rate} rule fits a least-squares slope to the station's last 15 minutes of bike counts and fires if, at that pace, the station reaches zero within 20 minutes. The \emph{low-count} baseline fires at two or fewer bikes. Each rule fires once per episode and re-arms only when the station is back to four or more bikes and its projection has cleared, so a station sitting near empty does not alert every minute.
+\paragraph{Citi Bike.} The station tracker is keyed by station. It keeps the station's last 30 minutes of readings and, at every reading, evaluates two rules and computes 15 features, then scores the model. A second query counts citywide bike changes in sliding windows; it is not used for prediction.
 
-\paragraph{The learned model.} The stateful operator also computes 15 features at every reading: bike, e-bike, dock and disabled counts, drain rates and changes over 5, 15 and 30 minutes, the projected minutes to empty, how often the count changed, and the fewest bikes in 30 minutes. Gradient-boosted trees (50 trees of depth 4) are trained on them with Spark MLlib in batch. The streaming job loads the saved model on the driver, and the operator calls its \code{predictProbability} at every reading. The probabilities it computes equal MLlib's batch \code{transform} exactly, so a model trained in batch runs unchanged inside the stream.
+\paragraph{Subway.} A disruption shows up as trains that should have come and did not, so the signal is the absence of input. After each train passes a platform, the platform operator sets an event-time timer for twice the scheduled gap (at least 10 minutes). If the watermark passes the timer before the next train, the platform is \emph{flagged}. The scheduled gaps come from the static timetable, computed once in batch for each route, platform, hour and day type. A second operator, keyed by route and direction, reads the passages and flags as a stream and, every 5 minutes of event time, computes 13 features and scores the model.
 
-\paragraph{Replay.} The same jar runs live with \code{Trigger.\brk Processing\brk Time} or on a finished recording with \code{Trigger.\brk Available\brk Now}. A replay produces the same events as the live run, row for row, so every number below can be reproduced.
+\paragraph{Models inside the stream.} Both models are trained in batch with MLlib. The streaming job loads the saved model on the driver, and the operator calls its \code{predictProbability} for each feature vector. The probabilities computed in the stream equal MLlib's batch \code{transform} row for row, so a model trained in batch runs unchanged inside the stream.
+
+\paragraph{Replay.} The same jar runs live with \code{Trigger.\brk Processing\brk Time}, or on a finished recording with \code{Trigger.\brk Available\brk Now}. A replay produces the same output as the live run, row for row, and every number in this paper comes from a replay. The jobs also run live on a small server, but that deployment is not needed to reproduce the results.
 
 %======================================================================
-\section{Evaluation and Results}
+\section{Two Prediction Tasks}\label{sec:tasks}
 
-\paragraph{Method.} An \emph{empty-out} is a station going from at least one bike to zero, counted once per episode with the same re-arm rule the alerts use. An alert is correct if its station empties within 20 minutes. Precision is the share of correct alerts, recall the share of empty-outs warned of in the 20 minutes before, and lead time the minutes from a correct alert to the empty-out. Friday to Sunday were for development: Friday for tuning the rules, Friday and Saturday for training the model, Sunday for choosing its threshold. Monday and Tuesday, December 7--8, are held out and scored once (Table~\ref{tab:results}).
+Table~\ref{tab:tasks} sets the two tasks side by side. In both, a rule or model fires once per episode and re-arms only after its signal clears, so a station sitting near empty, or a line staying disrupted, does not alert every minute.
 
 \begin{table}[t]
-  \caption{Alert quality on Friday, 3:05~pm to midnight (455 empty-outs), and on the weekday holdout. Tuned settings were chosen by F1 on Friday, so the Friday columns flatter them; the model's Friday row is in sample.}
+  \caption{The two prediction tasks.}
+  \label{tab:tasks}
+  \small
+  \setlength{\tabcolsep}{3pt}
+  \begin{tabular}{@{}L{14mm}L{31mm}L{31mm}@{}}
+    \toprule
+    & Citi Bike & Subway \\
+    \midrule
+    Unit & a station & a route and direction \\
+    Scored & at every reading (1 min) & every 5 min \\
+    Predict & the station reaches 0 bikes & a new unplanned MTA alert on the route \\
+    Horizon & 20 min & 30 min \\
+    Simple rule & 2 or fewer bikes left; also a drain-rate projection & 3 or more distinct platforms flagged in 15 min, anywhere on the route per direction \\
+    Features & 15 & 13 \\
+    Ground truth & the feed itself & the MTA alerts feed \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\paragraph{Citi Bike.} The \emph{low-count} rule fires at two or fewer bikes; it is what a dispatcher would use. The \emph{drain-rate} rule fits a least-squares slope to the last 15 minutes of bike counts and fires if, at that pace, the station reaches zero within 20 minutes. The 15 features are the station's bike, e-bike, dock and disabled counts, its fill share, drain rates and changes over 5, 15 and 30 minutes, the projected minutes to empty, how often and how recently the count changed, and the fewest bikes in 30 minutes.
+
+\paragraph{Subway.} The rule fires when three or more distinct platforms on the route, in one direction and not necessarily adjacent, were flagged in the last 15 minutes. The 13 features are the platforms overdue now, those flagged in the last 15 and 30 minutes and their share, the largest and median open gaps against the timetable, trains seen against trains scheduled, how long the current run of flags has lasted, the scheduled gap, and the hour of day. The labels are noisy: MTA alerts are written by people, posted late or not at all, so some correct warnings are scored as false alarms.
+
+For both tasks, we train a logistic regression and gradient-boosted trees, with the settings in Table~\ref{tab:params}.
+
+%======================================================================
+\section{Evaluation}\label{sec:eval}
+
+\paragraph{The split.} Each task is trained on Friday evening and Saturday, the model and its threshold are chosen on Sunday, and the choice is scored once on Monday and Tuesday, December~7--8. Each choice was written down in the project's plan before the next step was run, so no reported number comes from the data that chose it.
+
+\paragraph{Metrics.} An alert is correct if the event follows within the horizon. Precision is the share of correct alerts; recall is the share of events with an alert in the horizon before them; the lead time is the median minutes from a correct alert to its event. We report 95\% Wilson intervals~\cite{wilson1927} for precision and recall. Because each rule fires once per episode, F1 favors late alerts, so we report the lead time beside it. For the subway, an alert counts only if a \emph{new} unplanned alert follows; times when one is already up are left out of training and scoring.
+
+Table~\ref{tab:decisions} lists the decisions that shaped the evaluation, and why we made them.
+
+\begin{table}[t]
+  \caption{Decisions behind the evaluation.}
+  \label{tab:decisions}
+  \small
+  \setlength{\tabcolsep}{3pt}
+  \renewcommand{\arraystretch}{1.15}
+  \begin{tabular}{@{}L{30mm}L{46mm}@{}}
+    \toprule
+    Decision & Why \\
+    \midrule
+    Record the feeds ourselves & Neither source publishes history \\
+    Event time from the snapshot & Stations often change counts without a new report time \\
+    Replay with \code{AvailableNow} & The same code as live, so every number can be reproduced \\
+    Train, choose and test on separate days & No number is scored on the data that chose it \\
+    Leave out subway times with an alert already up & The question is about new disruptions \\
+    Weekend timetables & Normal weekend gaps (10 min at 6~pm on Sunday, against 7 on weekdays) looked like disruptions \\
+    Holdout only in the results & Friday was used to tune the rules \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+%======================================================================
+\section{Results}\label{sec:results}
+
+\begin{table}[t]
+  \caption{Alert quality on the weekday holdout (Monday and Tuesday, December 7--8). Lead: median minutes of warning for correct alerts.}
   \label{tab:results}
   \small
   \setlength{\tabcolsep}{3.5pt}
-  \begin{tabular}{@{}lrrrrr@{}}
-    \toprule
-    & \multicolumn{4}{c}{Friday} & Holdout \\
-    \cmidrule(lr){2-5}\cmidrule(l){6-6}
-    Rule & Prec. & Recall & F1 & Lead & F1 \\
-    \midrule
-    Low count, $\le$2 bikes & 0.19 & 0.45 & 0.26 & 7 min & \tbd{TBD} \\
-    Low count, 1 bike (tuned) & \textbf{0.38} & \textbf{0.56} & \textbf{0.45} & 4.5 min & \tbd{TBD} \\
-    Drain rate, 15/20 min & 0.12 & 0.40 & 0.19 & 8 min & \tbd{TBD} \\
-    Drain rate, 20/10 min (tuned) & 0.28 & 0.37 & 0.32 & 7 min & \tbd{TBD} \\
-    Boosted trees, $p \ge 0.2$ & 0.34 & 0.43 & 0.38 & 6 min & \tbd{TBD} \\
-    \bottomrule
-  \end{tabular}
-  \par\smallskip\footnotesize Drain rate settings: fitting window / horizon. Lead: median minutes of warning for correct alerts.
-\end{table}
-
-\paragraph{The simple rule wins.} Tuned, alerting at one bike reaches F1 0.45 against 0.32 for the drain rate. Its alerts are right more often and it catches more empty-outs.
-
-\paragraph{The drain rate's only advantage is earlier warning.} With default settings its correct alerts came a median of 10 minutes ahead vs.\ 7 for the baseline. That edge comes from alerts at three or more bikes, which are right only 6.5\% of the time.
-
-\paragraph{The model lands in between.} Scored inside the stream, the boosted trees reach F1 0.38: better than any drain-rate setting, but short of the one-bike rule even on their own training day. Trained on Friday and Saturday, the trees were chosen on Sunday at a threshold of 0.2 (F1 0.33, a median of 7 minutes ahead). \tbd{Holdout result.}
-
-\paragraph{Half of empty-outs are unforeseeable here.} Neither default rule caught 232 of the 455 empty-outs (51\%): many stations empty in a burst that no trend over the previous 15 minutes shows.
-
-%======================================================================
-\section{Extension: Subway Disruptions}
-\label{sec:subway}
-
-\paragraph{The detector.} A second job reads the MTA's live subway feeds \cite{gtfsrt}, recorded every 30 seconds, and infers when each train passes each platform. A disruption shows up as trains that should have come and did not, so after each train an event-time timer is set for twice the scheduled gap; if the watermark passes it before the next train, the platform is \emph{flagged}. Timers are what make this possible: the signal is the absence of input. Three or more flagged platforms on one line within 15 minutes form an incident. On a holdout of Friday evening, it caught 8 of the 9 unplanned incidents the MTA posted, all before the MTA posted them (median 20 minutes earlier), and 61\% of its incidents overlapped an unplanned MTA alert.
-
-\paragraph{A learned route-alert model.} One evening held only about 15 unplanned incidents, too few to train on. The recording from Friday to Monday morning holds 148. Every 5 minutes of event time, a \code{transform\brk With\brk State} operator keyed by route and direction computes 13 features from the flags and train passages: platforms overdue now, platforms flagged in the last 15 and 30 minutes, the open gaps against the timetable, trains seen against trains scheduled, how long the current run of flags has lasted, and the hour of day. The label is whether the MTA creates a new unplanned alert on the route within 30 minutes; times when one is already up are left out. As for bikes, a logistic regression and gradient-boosted trees are trained with MLlib and called inside the operator. The detector had compared every day with the weekday timetable, so we first added weekend timetables: at 6~pm the median scheduled gap is 10 minutes on Sunday against 7 on weekdays. The models are trained on Friday evening and Saturday, the model and threshold are chosen on Sunday, and the choice is scored once on Monday and Tuesday against the detector's rule (Table~\ref{tab:subway}). This scoring is stricter than the detector's own: an alert counts only if a \emph{new} MTA alert follows within 30 minutes. On Sunday, boosted trees at a threshold of 0.3 scored F1 0.21 (precision 0.22, 7 of 36 incidents caught, a median of 22 minutes ahead), against 0.15 for the detector's rule, and were chosen. Trained on only a day and a half, they lean most on the hour of day and the scheduled gap, which may not carry over to weekdays.
-
-\begin{table}[t]
-  \caption{Route alerts on the weekday holdout (Monday and Tuesday, December 7--8): a new unplanned MTA alert on the route within 30 minutes. The detector's rule alerts when 3 (or 8) platforms of the route were flagged in the last 15 minutes.}
-  \label{tab:subway}
-  \small
   \begin{tabular}{@{}lrrrr@{}}
     \toprule
-    Rule & Precision & Recall & F1 & Lead \\
+    Rule & Prec. & Recall & F1 & Lead \\
     \midrule
-    Detector, 3 platforms & \tbd{TBD} & \tbd{TBD} & \tbd{TBD} & \tbd{TBD} \\
-    Detector, 8 platforms & \tbd{TBD} & \tbd{TBD} & \tbd{TBD} & \tbd{TBD} \\
+    \multicolumn{5}{@{}l}{\emph{Citi Bike: empty within 20 min}} \\
+    Low count, $\le$2 bikes & \tbd{TBD} & \tbd{TBD} & \tbd{TBD} & \tbd{TBD} \\
+    Low count, 1 bike (tuned) & \tbd{TBD} & \tbd{TBD} & \tbd{TBD} & \tbd{TBD} \\
+    Drain rate, 15/20 min & \tbd{TBD} & \tbd{TBD} & \tbd{TBD} & \tbd{TBD} \\
+    Drain rate, 20/10 min (tuned) & \tbd{TBD} & \tbd{TBD} & \tbd{TBD} & \tbd{TBD} \\
+    Boosted trees, $p \ge 0.2$ & \tbd{TBD} & \tbd{TBD} & \tbd{TBD} & \tbd{TBD} \\
+    \midrule
+    \multicolumn{5}{@{}l}{\emph{Subway: new MTA alert within 30 min}} \\
+    3 platforms flagged & \tbd{TBD} & \tbd{TBD} & \tbd{TBD} & \tbd{TBD} \\
+    8 platforms flagged & \tbd{TBD} & \tbd{TBD} & \tbd{TBD} & \tbd{TBD} \\
     Boosted trees, $p \ge 0.3$ & \tbd{TBD} & \tbd{TBD} & \tbd{TBD} & \tbd{TBD} \\
     \bottomrule
   \end{tabular}
+  \par\smallskip\footnotesize Drain rate settings: fitting window / horizon. Tuned settings were chosen on Friday.
 \end{table}
 
-\tbd{Findings: does the model beat the detector's rule on the holdout, and which features carry it.}
+Table~\ref{tab:results} reports the holdout. The development days already showed the shape of the comparison. For Citi Bike, the simple rule was hard to beat: on Friday, tuned to one bike, it reached F1 0.45 against 0.32 for the tuned drain rate, and about half of all empty-outs came in bursts that no 15-minute trend foreshadows. On Sunday, boosted trees outscored logistic regression and were chosen at a threshold of 0.2 (F1 0.33, a median of 7 minutes ahead). For the subway, boosted trees at a threshold of 0.3 scored F1 0.21 on Sunday (precision 0.22, 7 of 36 incidents caught, a median of 22 minutes ahead), against 0.15 for the 3-platform rule, and were chosen.
+
+\tbd{Findings on the holdout: does each model beat its rule, and by how much?}
+
+One warning sign is already visible. The subway trees lean most on the hour of day and the scheduled gap, and their area under the precision-recall curve fell from 0.52 on the training days to 0.09 on Sunday. Trained on a day and a half, the model may have learned when weekend incidents happened rather than what precedes them.
+
+\subsection{Future Work}\label{ssec:future}
+We will continue recording both feeds and refine the predictive models with several weeks of data, to see whether more data improves their performance.
 
 %======================================================================
-\section{Experience with Structured Streaming}
+\section{Experience with Structured Streaming}\label{sec:experience}
 
-\paragraph{What worked.} \emph{One code path for live and replay}: switching the trigger turned the live job into a reproducible replay, and replay and live output were identical row for row, as were replays with 1 and 60 files per batch. \emph{Checkpoints}: a job force-killed after batch 9 resumed at batch 10 with identical output and no recovery code of ours. \emph{Watermarks and typed state}: one \code{with\brk Watermark} call dropped a snapshot sent 20 minutes late, and \code{transform\brk With\brk State} expressed per-station history and the armed flags cleanly with typed list and value state. \emph{MLlib inside a streaming operator}: a batch-trained model scored every reading, and replay batches of 60 snapshots still took a median of 4.5 seconds. \emph{Event-time timers} flag a platform where no train has come, which no operator that only reacts to input rows can express, and they fire in a replay exactly as they do live.
+\paragraph{What the tool gave us.} \emph{One code path for live and replay}: switching the trigger turned the live job into a reproducible replay, and replay and live output were identical row for row, as were replays with 1 and 60 files per batch. \emph{Checkpoints}: a job force-killed after batch 9 resumed at batch 10 with identical output and no recovery code of ours. \emph{Typed per-key state}: \code{transform\brk With\brk State} expressed each station's history and each rule's armed flag cleanly with typed list and value state. \emph{Event-time timers} flag a platform where no train has come, which no operator that only reacts to input rows can express, and they fire in a replay exactly as they do live. \emph{MLlib inside an operator}: a batch-trained model scored every reading, and replay batches of 60 snapshots still took a median of 4.5 seconds.
 
-\paragraph{What hurt.} \emph{Ordering traps}: \code{drop\brk Duplicates\brk Within\brk Watermark} keeps an arbitrary row, not the earliest, so our first version gave results that depended on how files were batched; only the row-for-row tests exposed it. The subway job hit a second trap: rows reach a stateful operator in arrival order, not event-time order, so it buffers train passages until the watermark passes them. \emph{State is hard to see into and to change}: there is no easy way to inspect what the operator holds, and changing the state schema breaks existing checkpoints, so each change meant a fresh run. Our scorer and our rules also disagreed at first on when a station is armed, which we found and fixed. \emph{Setup}: on Windows, checkpoints need \code{winutils.exe} and \code{hadoop.dll}, and the sbt~2 thin client has quirks. \emph{Weight}: the job takes about 5 seconds to start and a median 5.2 seconds per one-minute live batch of about 2,400 rows, which is fine for this feed but far more machinery than 40 rows per second needs.
+\paragraph{What it cost us.} \emph{Ordering traps}: \code{drop\brk Duplicates\brk Within\brk Watermark} keeps an arbitrary row, not the earliest, so our first version gave results that depended on how files were batched; only the row-for-row tests exposed it. Rows also reach a stateful operator in arrival order, not event-time order, so the subway job must buffer train passages until the watermark passes them. Our scorer and our rules also disagreed at first on when a station is armed. \emph{State is hard to see into and to change}: there is no easy way to inspect what an operator holds, and changing the state schema breaks existing checkpoints, so each change meant a fresh run. \emph{Setup}: on Windows, checkpoints need \code{winutils.exe} and \code{hadoop.dll}. \emph{Weight}: the job takes about 5 seconds to start and a median 5.2 seconds per one-minute live batch, which is fine for these feeds but far more machinery than 40 rows per second needs.
+
+\paragraph{Verdict.} Structured Streaming is the right tool when a problem needs state, event time and recovery, even at small scale; replay alone justified it here. A plain batch job would have done for training the models and scoring the alerts afterwards, and we used one for both.
 
 %======================================================================
-\section{Conclusion and Limitations}
+\section{Conclusion and Limitations}\label{sec:conclusion}
 
-On this data, alerting at one bike left is the better early warning. Tracking how fast a station drains buys a few minutes on some alerts but sends far more vans on false alarms, and a learned model narrows the gap without closing it. For the subway, 	bd{the route-alert model's holdout result against the detector's rule}. Structured Streaming was the right tool for the job's shape rather than its size: replay, checkpoints and per-key state made the system reproducible and robust with little code, and its costs were start-up weight and ordering traps that only careful tests revealed.
+\tbd{Verdict on both tasks from the holdout.} Structured Streaming fit the shape of both problems rather than their size: replay, checkpoints, per-key state and event-time timers made the system reproducible and robust with little code, and its costs were start-up weight and ordering traps that only careful tests revealed.
 
-The results rest on four days of December data, with Friday alone for the main comparison. The bike model has no time-of-day feature, although demand clearly depends on it. The subway labels are the MTA's own alerts, which miss some delays and lag others, so the subway precision is a lower bound. Each rule fires once per episode, so F1 favors late alerts; we report the median lead time beside it for that reason.
+The results rest on five days of December data. The bike model has no time-of-day feature, although demand clearly depends on it. The subway labels are the MTA's own alerts, which miss some disruptions and lag others, so the subway precision is a lower bound. F1 favors late alerts, so the lead time should be read beside it.
+
+%======================================================================
+\section{Reproducing This Work}\label{sec:repro}
+
+\paragraph{Software.} Windows~11, Java~21, Spark~4.3.0 (pre-built for Hadoop~3), Scala~2.13.18, sbt~2.0.12, and Python~3.6 or later for the recorders and helper scripts. On Windows, Spark needs \code{winutils.exe} and \code{hadoop.dll} in \code{\%HADOOP\_HOME\%\textbackslash bin}, with that folder on \code{PATH}. Every job runs in local mode with 6\,GB of driver memory. The code is at \url{https://github.com/JohnAChester/nyc-live}.
+
+\paragraph{Data.} The scripts \code{record\_gbfs.py} and \code{record\_subway.py} in \code{recorder/} record the two feeds; the MTA publishes the static timetable at \url{https://rrgtfsfeeds.s3.amazonaws.com/gtfs_subway.zip}. The script \code{freeze\_day.py} in \code{experiments/} copies a span of days into a replay folder, sets each file's modification time from its name (Spark's file source reads in that order), and writes a manifest of SHA-256 checksums. The Citi Bike recording is available from the author on request, as source material for this report; its manifest is in the repository. The MTA's terms do not allow republishing a modified copy of its feeds, so the subway recording is not shared; a reader records their own, and gets the same procedure on different days, with different numbers.
+
+\paragraph{Parameters.} Table~\ref{tab:params} lists every setting that changes a result.
+
+\begin{table}[t]
+  \caption{Settings that change a result.}
+  \label{tab:params}
+  \small
+  \setlength{\tabcolsep}{3pt}
+  \begin{tabular}{@{}L{34mm}L{42mm}@{}}
+    \toprule
+    Setting & Value \\
+    \midrule
+    Watermark & 10 min (subway passages: 5 min) \\
+    Bike horizon / subway horizon & 20 min / 30 min \\
+    Drain rate & 15-min fit, 3 readings over 5 min at least \\
+    Low count / re-arm & 2 bikes / 4 bikes \\
+    Platform flag & gap $\ge$ 2$\times$ scheduled and $\ge$ 10 min \\
+    Subway rule & 3 platforms in 15 min \\
+    Logistic regression & regParam 0.01, standardized, 100 iterations \\
+    Boosted trees & 50 trees, depth 4, step 0.1, subsample 0.8, seed 42 \\
+    Thresholds tried & 0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5 \\
+    Training & Fri Dec 4, 7~pm (bikes: 2:44~pm) to Sun 0:00 \\
+    Choice / holdout & Sun Dec 6 / Mon--Tue Dec 7--8 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\paragraph{Commands.} From the repository root, after \code{sbt package}, each step runs once its days are recorded:
+{\footnotesize
+\begin{verbatim}
+experiments\train.ps1            # bikes: Fri + Sat
+python experiments\freeze_day.py 2026-12-06 1 out\model\sun
+experiments\model-select.ps1     # bikes: Sunday choice
+python experiments\freeze_day.py 2026-12-07 2 out\holdout
+experiments\holdout.ps1 -Model gbt -Threshold 0.2
+experiments\subway-model.ps1 -Step schedule
+experiments\subway-model.ps1 -Step develop
+experiments\subway-model.ps1 -Step holdout
+    -Model gbt -Threshold 0.3
+\end{verbatim}
+}
+\noindent Each \code{.ps1} script is run as \code{powershell -ExecutionPolicy Bypass -File <script>}. Results land in \code{results/citibike/} and \code{results/subway/route-model/}. Each replay of a day takes a few minutes on a laptop; the bike choice step, which replays Sunday fourteen times, takes about half an hour.
 
 \bibliographystyle{ACM-Reference-Format}
 \bibliography{refs}
