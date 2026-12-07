@@ -4,8 +4,9 @@
 
 Each value is stored as "gz:" + base64(gzip(json)): the trains file is over 1 MB
 as JSON and about a fifth of that compressed. The site's /api/nyc-live routes
-decode it. Keys expire after an hour, so if publishing stops the site falls back
-to its typical-day map instead of replaying old data. Needs UPSTASH_REDIS_REST_URL
+decode it. Keys expire after 7 days: if publishing stops, the site keeps showing
+the latest complete 24 hours (labelled by its end time), and only falls back to
+its typical-day map once the keys are gone. Needs UPSTASH_REDIS_REST_URL
 and UPSTASH_REDIS_REST_TOKEN (or the KV_REST_API_* names Vercel uses).
 Standard library only.
 """
@@ -16,7 +17,7 @@ import os
 import sys
 import urllib.request
 
-TTL_S = 3600
+TTL_S = 7 * 24 * 3600
 
 
 def main(pairs):

@@ -9,4 +9,6 @@ EnvironmentFile=/etc/nyc-live/redis.env
 ExecStart=/srv/nyc-live/deploy/publish.sh
 Slice=nyc-live.slice
 Nice=10
-TimeoutStartSec=240
+# A run takes 1 to 5 minutes, longer while the slice is near its memory cap and
+# swapping. Let a slow run finish rather than kill it and lose the update.
+TimeoutStartSec=600
