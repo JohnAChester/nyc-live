@@ -1,2 +1,4 @@
 # Spark checks model files against their .crc checksums: never convert line endings
 results/citibike/model/** -text
+# Server files must keep LF endings, or sh and systemd reject them on Linux.
+deploy/** text eol=lf
