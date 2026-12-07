@@ -2,12 +2,13 @@
 # Build the site's last-24-hours summary and trains from the live jobs' output, then
 # write both to Redis (systemd: nyc-live-publish, every 5 minutes).
 # The builder is personal_site/scripts/build-nyc-live-mock.py, copied to site/ with
-# the subway graph it maps trains onto.
+# the subway graph it maps trains onto. Lead times (MTA alert vs my detector) accumulate in
+# /srv/nyc-live/leads.json, which the clean-up leaves alone.
 set -e
 cd /srv/nyc-live/site
 rm -f /srv/nyc-live/tmp/summary.json /srv/nyc-live/tmp/trains.json
 status=0
-NYC_LIVE_SINCE_HOURS=26 /srv/nyc-live/venv/bin/python scripts/build-nyc-live-mock.py /srv/nyc-live \
+NYC_LIVE_SINCE_HOURS=26 NYC_LIVE_LEADS=/srv/nyc-live/leads.json /srv/nyc-live/venv/bin/python scripts/build-nyc-live-mock.py /srv/nyc-live \
   /srv/nyc-live/tmp/summary.json /srv/nyc-live/tmp/trains.json || status=$?
 # 3: the jobs have no output yet (right after a first start). Nothing to publish.
 [ "$status" = 3 ] && exit 0
