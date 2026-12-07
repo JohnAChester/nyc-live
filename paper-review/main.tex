@@ -1,0 +1,67 @@
+% Paper review: Sharma, Wingreen & Janarthanan (2022). Compile with pdfLaTeX + BibTeX (see Makefile).
+
+\documentclass[sigconf,nonacm]{acmart}
+
+\usepackage{xcolor}
+\newcommand{\redsr}{RE-DSR}
+
+\begin{document}
+
+\title{Review: Design Principles for Hadoop-Based Platforms}
+\subtitle{A Reverse-Engineered Design-Science Approach}
+
+\author{John Chester}
+\affiliation{%
+  \institution{Fordham University}
+  \city{New York}
+  \state{NY}
+  \country{USA}}
+\renewcommand{\shortauthors}{Chester}
+
+\maketitle
+
+\section{Introduction}
+
+\noindent
+\citet{sharma2022hadoop} propose \emph{reverse-engineered design science research} (\redsr) and use it to derive ten design principles, with 15 associated implementation rules, from three Hadoop distributions, and generalize the process into a six-step RE-DSR method. Their stated aim is interoperability across heterogeneous big data platforms.
+
+The paper's lasting contribution is RE-DSR, a method for inferring design principles from systems that already work, while its weakness is the assumption that working systems yield valid principles. The authors support this assumption with secondary evidence alone, and the industry's later move away from data locality shows how a feature of a successful system can still fail to generalize.
+
+\section{Key Ideas}
+
+This research was motivated by the lag in practical research compared to progress made in industry \cite{kuechler2012theory}. {\redsr} is the main contribution of the paper: it is standard in design science \cite{hevner2004dsr} to build an artefact from a problem, but {\redsr} starts from a validated artefact and instead uses abductive reasoning to infer its most likely design principles.
+
+The method itself is laid out in six steps: identifying an application scenario, defining a solution specification, discovering the target system's architecture, understanding and analyzing each component, specifying design rules, and finally evaluating and validating the result. The heart of it is the analysis step, where the authors reason backward from each component's inputs, outputs and processing to whichever principle would make that behavior a matter of course. Specifically, they apply this to Cloudera, Hortonworks and MapR, chosen for their reputation in industry, and organize each platform's components into five layers adapted from prior work: data ingestion, storage, computing and processing, analytics and visualization, and operations and management.
+
+The ten principles that originate from this process map onto those layers. At the architectural level, a platform should be flexible and integrate components across layers. Ingestion should handle structured, semi-structured and unstructured data. Storage should be independent of any individual architecture, should support open binary formats like Parquet and ORC, and should have redundancy. Computation should bring the analysis to the data, run distributed and in parallel, and keep intermediate results in memory. Operations should cover security and offer a usable interface for installation and management. Familiar background like the five V's of big data is borrowed from earlier work and is really only there for context.
+
+\section{Impact}
+
+Considering the paper was published in 2022, we have had a few years to see how industry reacted to these ideas, and these predictions have had varied levels of success and accuracy. Industry largely moved away from on-premises Hadoop clusters toward cloud platforms, where compute and storage scale independently \cite{armbrust2021lakehouse}. Several principles held up well through that shift. Storage independence is now more or less assumed, formats like Parquet have become the standard for analytical data, and in-memory engines, Spark in particular, have replaced MapReduce for most workloads. The metadata management rule was a stroke of great foresight, since open table formats such as Apache Iceberg and Delta Lake, along with the catalogs that track them, are now how platforms interoperate.
+
+Data locality is the one that did not pan out. Cloud architectures intentionally separate compute from data, trading network transfer for elastic scaling, which is the exact opposite of bringing the analysis to the data. This also contradicts some of the fundamental lessons in HDFS, Yarn, and MapReduce.
+
+The academic impact is harder to pin down. \redsr\ is the most portable contribution, since nothing about the method depends on Hadoop. I haven't found any citations on the paper aside from the authors themselves: a follow-up applying \redsr\ to cloud-based platforms came out a month later \cite{sharma2022cloud} and has drawn nine citations on ResearchGate.
+
+\section{Outlook}
+
+In my view, the problem the paper set out to solve, interoperability across heterogeneous platforms, is still open; it has just moved up the stack. Organizations are no longer choosing between Hadoop distributions. They are choosing engines that read shared open table formats, and interoperability now comes down to whether those engines agree on formats and catalogs.
+
+Generally speaking, design principles like these are still useful in that world, but from my time working in healthcare analytics, they are rarely what actually decides a platform choice; particularly once a vendor contract is already in place. Contracts, existing licenses, legacy systems and the skills of the people already on staff tended to carry more weight than architectural fit. I had once attempted to make a request to add a column to a table and was told the process could take up to three years; I could not imagine the beaurocratic process required for shifting to a new architecture. Even more to the point, the second largest insurance company in the world still used MS-DOS for physician and hospital recordkeeping as late as 2019. A principle-based evaluation is most valuable when it is weighed against those constraints, not presented as the whole decision.
+
+Looking forward, AI workloads will stretch the five-layer model further. Vector databases, GPU clusters for training and inference, and pipelines that turn unstructured text and images into model inputs do not fit neatly into any one of its layers. These workloads may also be where the paper's emphasis on unstructured data pays off at scale.
+
+\section{Quality}
+
+I am not sure I love the paper's central assumption. The authors argue that since \redsr\ begins with a validated artefact, principles correctly extracted from it are themselves valid, and the conclusion goes as far as saying they ``must by definition'' be valid. This seems to insinuate that industry always operates optimally, which runs counter to my own experience. Commercial success does not establish that a design is optimal: market share also reflects vendor lock-in, path dependence and timing, and studying only successful platforms invites survivorship bias. This is a real risk in a market dominated by a handful of vendors, as the Hadoop distribution market was. Abduction gives the most likely explanation for a design, which could just as easily be a rationalization of choices made for other reasons. Data locality is a good example, since it was a genuine feature of all three validated platforms and still did not generalize.
+
+The triangulation is also weaker than it looks. Step~6 treats the three platforms as separate observations, but all three are built on the same Apache Hadoop core, so their agreement reflects shared components more than independent confirmation. On top of that, the evidence is entirely secondary. The authors acknowledge that the study relied on research articles, third-party users and product websites, which weakens the claims again, and the design experiment that would actually test the principles is left to future work.
+
+\section{Conclusion}
+
+Overall, \redsr\ is a useful idea for a field where research trails practice, and its central move, treating working systems as evidence about design, deserves further development. The validation, however, cannot carry the weight the authors place on it. With the boon of hindsight, data locality shows exactly what reasoning backward from successful designs can miss: a principle can describe a successful system without being the reason it succeeded.
+
+\bibliographystyle{ACM-Reference-Format}
+\bibliography{refs}
+
+\end{document}
