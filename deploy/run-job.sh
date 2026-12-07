@@ -1,0 +1,39 @@
+#!/bin/sh
+# Start one of the two live Spark jobs (systemd: nyc-live-bikes, nyc-live-subway).
+# Paths are relative to /srv/nyc-live, laid out like the project folder.
+set -e
+cd /srv/nyc-live
+INFO=$(ls data/station_information/station_information-*.json 2>/dev/null | tail -n 1)
+if [ -z "$INFO" ]; then
+  echo "No station_information yet: the GBFS recorder saves it on its first fetch." >&2
+  exit 1
+fi
+JAR=/srv/nyc-live/stationalerts.jar
+
+# spark-submit with memory beyond the heap capped too, so each job stays near 1 GB for
+# days: the serial GC (no G1 bookkeeping), bounded direct buffers and class metadata,
+# bounded RocksDB state store memory, and few glibc malloc arenas (MALLOC_ARENA_MAX in the unit).
+submit() {
+  exec "$SPARK_HOME/bin/spark-submit" --master 'local[2]' --driver-memory "${DRIVER_MEM:-768m}" \
+    --conf spark.ui.enabled=false \
+    --conf "spark.driver.extraJavaOptions=-XX:+UseSerialGC -XX:MaxDirectMemorySize=256m -XX:MaxMetaspaceSize=256m" \
+    --conf spark.sql.streaming.stateStore.rocksdb.boundedMemoryUsage=true \
+    --conf spark.sql.streaming.stateStore.rocksdb.maxMemoryUsageMB=192 \
+    "$@"
+}
+
+case "$1" in
+  bikes)
+    submit --class StationAlerts "$JAR" live data/status "$INFO" out/live ;;
+  subway)
+    # Joins the bike job's events, so wait until it has written some.
+    if [ ! -d out/live/events/_spark_metadata ]; then
+      echo "Waiting for out/live/events from nyc-live-bikes." >&2
+      exit 1
+    fi
+    submit --class SubwayDisruptions "$JAR" live data/subway/trips data/subway/schedule out/subway-live \
+      bikeEvents=out/live/events stationInfo="$INFO" ;;
+  *)
+    echo "Usage: run-job.sh bikes|subway" >&2
+    exit 2 ;;
+esac

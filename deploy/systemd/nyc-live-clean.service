@@ -1,0 +1,10 @@
+[Unit]
+Description=nyc-live: delete recordings and outputs older than the site needs
+
+[Service]
+Type=oneshot
+User=nyclive
+WorkingDirectory=/srv/nyc-live
+ExecStart=/srv/nyc-live/deploy/clean.sh
+Slice=nyc-live.slice
+Nice=19

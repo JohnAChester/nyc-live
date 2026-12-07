@@ -1,0 +1,16 @@
+[Unit]
+Description=nyc-live: record the Citi Bike GBFS
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=nyclive
+WorkingDirectory=/srv/nyc-live
+ExecStart=/usr/bin/python3 recorder/record_gbfs.py
+Restart=always
+RestartSec=30
+Slice=nyc-live.slice
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

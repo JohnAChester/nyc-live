@@ -1,0 +1,11 @@
+[Unit]
+Description=nyc-live: recorders, Spark jobs and publisher, capped so Lumbr keeps its cache
+
+[Slice]
+# Lumbr (lumbr-search) shares this server and needs ~3 GB plus its page cache.
+# Everything nyc-live runs lives in this slice: past MemoryHigh the kernel reclaims
+# from it first, and it can never take more than MemoryMax.
+MemoryHigh=2500M
+MemoryMax=3000M
+CPUWeight=20
+IOWeight=20

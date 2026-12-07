@@ -1,0 +1,9 @@
+[Unit]
+Description=nyc-live: clean up once an hour
+
+[Timer]
+OnBootSec=15min
+OnUnitActiveSec=1h
+
+[Install]
+WantedBy=timers.target

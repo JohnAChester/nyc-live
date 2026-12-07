@@ -1,0 +1,16 @@
+[Unit]
+Description=nyc-live: Spark job SubwayDisruptions (overdue trains)
+After=nyc-live-bikes.service
+
+[Service]
+User=nyclive
+WorkingDirectory=/srv/nyc-live
+Environment=SPARK_HOME=/opt/spark SPARK_LOCAL_DIRS=/srv/nyc-live/tmp DRIVER_MEM=768m MALLOC_ARENA_MAX=2
+ExecStart=/srv/nyc-live/deploy/run-job.sh subway
+Restart=always
+RestartSec=60
+Slice=nyc-live.slice
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

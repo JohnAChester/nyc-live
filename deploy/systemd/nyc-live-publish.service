@@ -1,0 +1,12 @@
+[Unit]
+Description=nyc-live: build the last 24 hours for the site and write it to Redis
+
+[Service]
+Type=oneshot
+User=nyclive
+WorkingDirectory=/srv/nyc-live
+EnvironmentFile=/etc/nyc-live/redis.env
+ExecStart=/srv/nyc-live/deploy/publish.sh
+Slice=nyc-live.slice
+Nice=10
+TimeoutStartSec=240
