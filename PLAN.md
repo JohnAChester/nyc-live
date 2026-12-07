@@ -188,6 +188,8 @@ Fits need 3 readings covering at least half the window, otherwise the rate is 0.
 
 **Choice, on Sunday 12/6:** replay Sunday with each model at *t* = 0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5 (`experiments/model-select.ps1`); pick the model and *t* with the highest alert F1, ties broken by the higher median lead.
 
+**Choice, made 12/7/2026 ~12:35 pm** (`out/model/sun`, `sun-select.log`): gradient-boosted trees at *t* = 0.2: F1 0.334 (precision 0.28, recall 0.42, median lead 7 min), tied on F1 with *t* = 0.3 (median lead 5 min). Area under the precision-recall curve on Sunday: 0.152 for the trees, 0.078 for logistic regression, 0.025 for fewer bikes. Holdout: `experiments\holdout.ps1 -Model gbt -Threshold 0.2`, after Tuesday is recorded.
+
 **Holdout:** the chosen model, the three 5b settings and the default rules, scored once on Monday and Tuesday (`experiments/holdout.ps1`):
 - **Primary:** F1, precision and recall with Wilson intervals, as for the rules; the main comparison is the model against the tuned baseline (alert at 1 bike, if 5b still picks it).
 - **Secondary, for every rule:** `recall_10min`, the share of empty-outs warned of 10+ minutes ahead (F1 alone favors late alerts); median lead; results by hour (the model has seen mornings only on Saturday); the area under the precision–recall curve of the per-reading probabilities, next to two simple scores (fewer bikes now, fewest bikes in 30 minutes).
