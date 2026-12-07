@@ -28,6 +28,9 @@
 //   4. near_bikes (optional, with bikeEvents= and stationInfo=): stream-stream join of
 //                 flags with Citi Bike changes (from StationAlerts) at docks within radiusM
 //                 of the overdue platform, around the flag's time.
+//   5. routes (optional, with routeFeatures=true or routeModel=): per route and direction
+//                 (transformWithState with event-time timers), every 5 minutes, the features
+//                 of the route-alert model and its probability (SubwayRoutes.scala).
 //
 // Event time: the feed's header timestamp for (1); the passage time for (2) and (3).
 // Times are clamped to the interval between the two snapshots that show the passage,
@@ -41,6 +44,7 @@
 //                          query; 1 makes a replay run like live, with timers firing between batches)
 //                          bikeEvents=<dir> stationInfo=<file> (both: run query 4)
 //                          radiusM=400 nearBeforeMin=15 nearAfterMin=30
+//                          routeFeatures=true (run query 5, SubwayRoutes.scala) routeModel=<MLlib model folder>
 
 import java.sql.Timestamp
 
@@ -92,7 +96,9 @@ case class SubwayParams(
     stationInfo: String = "",    // ...and its station_information.json
     radiusM: Double = 400,       // docks within this distance of a platform are "nearby"
     nearBeforeMin: Int = 15,     // query 4 joins bike changes from this long before a flag...
-    nearAfterMin: Int = 30)      // ...to this long after
+    nearAfterMin: Int = 30,      // ...to this long after
+    routeFeatures: Boolean = false, // query 5: route-alert features every 5 min (PLAN.md phase 2b)
+    routeModel: String = "")     // query 5 with an MLlib model folder: its probability at every tick
 
 object SubwayParams {
   def parse(args: Seq[String]): SubwayParams = {
@@ -114,6 +120,8 @@ object SubwayParams {
         case Array("radiusM", v)             => p.copy(radiusM = v.toDouble)
         case Array("nearBeforeMin", v)       => p.copy(nearBeforeMin = v.toInt)
         case Array("nearAfterMin", v)        => p.copy(nearAfterMin = v.toInt)
+        case Array("routeFeatures", v)       => p.copy(routeFeatures = v.toBoolean)
+        case Array("routeModel", v)          => p.copy(routeModel = v)
         case _ => throw new IllegalArgumentException(s"Unknown parameter: $kv")
       }
     }
@@ -417,18 +425,32 @@ object SubwayDisruptions {
 
     // ---- Query 2: gaps between trains, flags from event-time timers ----
     val headways = spark.read.parquet(s"$scheduleDir/headways")
-    val thisHour = headways.select("route_id", "stop_id", "hour", "headway_min")
-    val nextHour = headways.select(col("route_id"), col("stop_id"),
-      ((col("hour") + 23) % 24).as("hour"), col("trains").as("trains_next_hour"))
+    // A schedule made with SubwaySchedule days=true has a timetable per calendar-day profile
+    // (weekends included); the phase 2 schedule has the weekday timetable only
+    val byDay = headways.columns.contains("day_type")
+    println(s"Schedule: ${if (byDay) "calendar-day profiles" else "weekday timetable"}")
+    def withSchedule(passages: DataFrame): DataFrame = {
+      val withHour = passages.withColumn("hour", hour(col("time")))
+      if (byDay) {
+        val dow = date_format(col("time"), "E")
+        withHour.withColumn("day_type", when(dow === "Mon", "Mon").when(dow === "Sat", "Sat")
+            .when(dow === "Sun", "Sun").otherwise("TueFri"))
+          .join(broadcast(headways.select("day_type", "route_id", "stop_id", "hour", "headway_min",
+            "trains_next_hour")), Seq("day_type", "route_id", "stop_id", "hour"), "left")
+      } else {
+        val thisHour = headways.select("route_id", "stop_id", "hour", "headway_min")
+        val nextHour = headways.select(col("route_id"), col("stop_id"),
+          ((col("hour") + 23) % 24).as("hour"), col("trains").as("trains_next_hour"))
+        withHour.join(broadcast(thisHour), Seq("route_id", "stop_id", "hour"), "left")
+          .join(broadcast(nextHour), Seq("route_id", "stop_id", "hour"), "left")
+      }
+    }
 
-    def startGaps(): StreamingQuery = spark.readStream
+    def startGaps(): StreamingQuery = withSchedule(spark.readStream
       .schema(Encoders.product[Passage].schema)
       .option("maxFilesPerTrigger", p.filesPerBatch.toLong)
       .parquet(s"$outDir/passages")
-      .withWatermark("time", s"${p.passageWatermarkMin} minutes")
-      .withColumn("hour", hour(col("time")))
-      .join(broadcast(thisHour), Seq("route_id", "stop_id", "hour"), "left")
-      .join(broadcast(nextHour), Seq("route_id", "stop_id", "hour"), "left")
+      .withWatermark("time", s"${p.passageWatermarkMin} minutes"))
       .select("route_id", "stop_id", "direction", "time", "trip_key", "headway_min", "trains_next_hour")
       .as[PassageIn]
       .groupByKey(r => s"${r.route_id}|${r.stop_id}")
@@ -510,18 +532,48 @@ object SubwayDisruptions {
         .start()
     }
 
+    // ---- Query 5 (optional): route-alert features and model, every 5 minutes ----
+    val withRoutes = p.routeFeatures || p.routeModel.nonEmpty
+    def startRoutes(): StreamingQuery = {
+      val scorer = Some(p.routeModel).filter(_.nonEmpty)
+        .map(Scorer.load(spark, _, RouteFeatures.names.size))
+      println(s"Route model: ${scorer.getOrElse("none")}")
+      spark.readStream
+        .schema(Encoders.product[GapEvent].schema)
+        .option("maxFilesPerTrigger", p.filesPerBatch.toLong)
+        .parquet(s"$outDir/gaps")
+        .filter(col("kind").isin("headway", "flag"))
+        .withWatermark("time", s"${p.watermarkMin} minutes")
+        .as[GapEvent]
+        .groupByKey(e => s"${e.route_id}|${e.direction}")
+        .transformWithState(new RouteTracker(scorer), TimeMode.EventTime(), OutputMode.Append())
+        .writeStream
+        .queryName("routes")
+        .format("parquet")
+        .option("path", s"$outDir/routes")
+        .option("checkpointLocation", s"$outDir/checkpoint/routes")
+        .outputMode("append")
+        .trigger(trigger)
+        .start()
+    }
+
     if (live) {
       // Each query reads the previous one's output folder, which must exist first
       while (passagesQuery.lastProgress == null && passagesQuery.isActive) Thread.sleep(1000)
       val gapsQuery = startGaps()
       while (gapsQuery.lastProgress == null && gapsQuery.isActive) Thread.sleep(1000)
       startIncidents()
+      if (withRoutes) startRoutes()
       if (withBikes) startNear()
       spark.streams.awaitAnyTermination()
     } else {
       passagesQuery.awaitTermination()
       startGaps().awaitTermination()
       startIncidents().awaitTermination()
+      if (withRoutes) {
+        startRoutes().awaitTermination()
+        println(s"Route ticks: ${spark.read.parquet(s"$outDir/routes").count()}")
+      }
       if (withBikes) {
         startNear().awaitTermination()
         println(s"Bike changes near flagged platforms: ${spark.read.parquet(s"$outDir/near_bikes").count()}")

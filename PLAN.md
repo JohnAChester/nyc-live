@@ -339,6 +339,45 @@ Ground truth: MTA alerts whose type does not start with "Planned" and is not inf
 - **Result:** the rule's development gain did not replicate, so the baseline stays.
 - **Scoring corrections of 12/5:** the corrections changed how the holdout was scored after it was first scored, and were applied to both rules alike. `SUBWAY.md` gives both scorings.
 
+## Phase 2b: A learned route-alert model (fixed 12/7/2026 ~11:45 am, before any route features were computed)
+
+The detector's rule (3+ platforms overdue in 15 minutes) is a hand-picked threshold, like the bike rules. Phase 1's model (5c) was not repeated for the subway because one evening had about 15 unplanned incidents. The recording now covers Friday 6 pm to Monday, with 148 unplanned incidents created in it (counted 12/7 from the alert files only; no route features or episodes were looked at).
+
+**Question:** every 5 minutes, for each route and direction, how likely is the MTA to post a new unplanned alert on that route within 30 minutes? Does a model trained with MLlib on features of the feed beat the detector's rule, scored the same way?
+
+**Weekend timetable (a fix needed first).** `SubwaySchedule` used the weekday timetable for every day, so normal weekend gaps would look like disruptions. With `days=true` it writes headways for four calendar-day profiles: Monday (Weekday service, plus Sunday's trips after midnight), Tuesday–Friday (Weekday, plus Weekday's after midnight), Saturday (Saturday, plus Weekday's after midnight) and Sunday (Sunday, plus Saturday's after midnight). The stream joins each passage to its day's profile. `trains_next_hour` for 11 pm reads hour 0 of the same profile. Friday evening's hours are unchanged, so the phase 2 results stand.
+
+**Query 5, routes (`SubwayDisruptions routeFeatures=true`):** a `transformWithState` operator keyed by route and direction reads the gap events (query 2) as a stream. An event-time timer fires at every 5-minute boundary (a *tick*) and computes 13 features from the events up to that time:
+
+| # | Feature | # | Feature |
+|---|---|---|---|
+| 1 | platforms overdue now (flagged, no train since) | 8 | trains-seen ratio, last 15 min minus the 15 before |
+| 2 | platforms flagged in the last 15 min (the detector's count) | 9 | minutes since the first flag of the current run of flags (no 15-min break), 0 if none, capped at 120 |
+| 3 | ...in the last 30 min | 10 | change in feature 2 over 15 min |
+| 4 | feature 2 ÷ active platforms (a train in the last 60 min) | 11 | median scheduled gap at active platforms (30 if none) |
+| 5 | largest open gap ÷ scheduled gap at an active platform, capped at 10 (1 if none) | 12 | sin of the hour of day (New York) |
+| 6 | median of the same | 13 | cos of the hour of day |
+| 7 | trains seen ÷ trains scheduled at active platforms, last 30 min, capped at 3 (1 if none expected) | | |
+
+No feature names a route or a day, so the model can't memorize which lines had trouble this weekend. Ticks stop 3 hours after a route-direction's last event and restart with the next.
+
+**Label:** 1 if an unplanned MTA incident (alert entries grouped as in `EvaluateSubway`) listing the route, either direction, is *created* in the 30 minutes after the tick. Ticks when an unplanned alert on the route is already up are left out of training and scoring: the question is new alerts.
+
+**Periods (New York time):** training, Friday 12/4 7 pm (an hour of warm-up) to Sunday 12/6 midnight; choice, Sunday 12/6; holdout, Monday 12/7 and Tuesday 12/8, scored once.
+
+**Models:** the same MLlib settings as 5c, fixed here: logistic regression (`regParam` 0.01, standardized, 100 iterations) and gradient-boosted trees (50 trees of depth 4, step 0.1, subsampling 0.8, seed 42).
+
+**Alerts and scoring (`SubwayRouteModel evaluate`):** a rule alerts at a tick when its score reaches the threshold, and re-arms at the first tick below it. Scores: the model's probability, or feature 2 for the detector's rule (threshold 3, and 8 as in phase 2). It does not fire at left-out ticks.
+- **Precision:** alerts followed by a new unplanned incident on the route within 30 minutes. Alerts in the last 30 minutes of a period are not scored for precision.
+- **Recall:** incidents created in the period, from 30 minutes after its start, that are new on at least one of their routes (no other unplanned alert up there), with an alert on one of their routes in the 30 minutes before creation. **Lead:** creation minus the earliest such alert.
+- Wilson intervals; F1.
+
+**Choice, on Sunday:** each model at *t* = 0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5; the highest F1, ties broken by the higher median lead.
+
+**Choice, made 12/7/2026 ~12:30 pm** (`results/subway/route-model/sunday/summary.txt`): gradient-boosted trees at *t* = 0.3, F1 0.206 on Sunday (precision 0.22, recall 7 of 36, median lead 22 min), against 0.148 for the detector's rule at 3 platforms. Trained in sample, the trees lean on hour of day and the scheduled gap (`train-summary.txt`), which may not carry over to weekdays; the holdout decides. Holdout command: `experiments\subway-model.ps1 -Step holdout -Model gbt -Threshold 0.3`, after Tuesday is recorded.
+
+**Holdout:** replay through Tuesday with the chosen model scored inside the stream (`routeModel=`, MLlib's `predictProbability` in the operator, checked equal to batch `transform`); score the model and the detector's rule (3 and 8) once on Monday and Tuesday.
+
 
 ---
 

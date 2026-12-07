@@ -10,3 +10,4 @@ project/project/
 
 # Trained MLlib models keep their weights in data/ folders
 !results/citibike/model/*/data/
+!results/subway/route-model/*/data/

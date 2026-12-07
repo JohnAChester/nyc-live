@@ -1,0 +1,35 @@
+Ticks 2026-12-04 19:00:00.0 to 2026-12-06 00:00:00.0 (NYC time): 15337, of which 3882 left out (an unplanned alert already up)
+Used: 11455, of which 794 (6.93%) are followed by a new unplanned incident within 30 min
+Unplanned incidents created in the period: 64
+reference, flagged_15 (training rows): area under precision-recall curve 0.109, under ROC curve 0.597
+logistic (training rows): area under precision-recall curve 0.119, under ROC curve 0.654
+gbt (training rows): area under precision-recall curve 0.516, under ROC curve 0.880
+Logistic regression coefficients (original feature units; correlated features):
+  overdue_now           +0.02789
+  flagged_15            +0.01179
+  flagged_30            +0.02265
+  flag_share_15         +0.19602
+  max_gap_ratio         +0.07565
+  median_gap_ratio      -0.32809
+  trains_ratio_30       -0.03152
+  trains_trend_15       -0.19303
+  min_since_first_flag  +0.00199
+  flagged_change_15     +0.01150
+  sched_headway         -0.03075
+  hour_sin              -0.28473
+  hour_cos              +0.16447
+  intercept             -2.40831
+Gradient-boosted trees, feature importance:
+  hour_cos              0.248
+  hour_sin              0.189
+  sched_headway         0.153
+  max_gap_ratio         0.086
+  overdue_now           0.073
+  trains_ratio_30       0.054
+  flagged_30            0.050
+  min_since_first_flag  0.041
+  flag_share_15         0.025
+  flagged_change_15     0.025
+  median_gap_ratio      0.025
+  flagged_15            0.016
+  trains_trend_15       0.015

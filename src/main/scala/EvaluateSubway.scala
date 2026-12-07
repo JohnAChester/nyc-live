@@ -110,45 +110,8 @@ object EvaluateSubway {
     println(s"Recording $recStart to $recEnd; scored $scoreFrom to $scoreUntil")
 
     // ---- Alerts ----
-    val alertSchema = new StructType()
-      .add("alert_id", StringType).add("alert_type", StringType)
-      .add("created_at", LongType).add("updated_at", LongType)
-      .add("active_period", ArrayType(ArrayType(LongType)))
-      .add("routes", ArrayType(StringType)).add("stops", ArrayType(StringType))
-      .add("header", StringType).add("feed_ts", LongType).add("fetched_at", LongType)
-    val rawAlerts = spark.read.schema(alertSchema).json(alertsDir)
-    val lastFetch = rawAlerts.agg(max("fetched_at")).head().getLong(0)
-    // Saved alert files: an alert ended when the next saved file no longer lists it
-    val nextFile = rawAlerts.select(col("fetched_at")).distinct()
-      .withColumn("next_fetch_s", lead(col("fetched_at"), 1).over(
-        org.apache.spark.sql.expressions.Window.orderBy("fetched_at")))
-    val alerts = rawAlerts
-      .groupBy("alert_id")
-      .agg(max_by(col("alert_type"), col("fetched_at")).as("alert_type"),
-        min("created_at").as("created_s"),
-        min("fetched_at").as("first_seen_s"), max("fetched_at").as("last_seen_s"),
-        array_distinct(flatten(collect_list("routes"))).as("routes_raw"),
-        max_by(col("active_period"), col("fetched_at")).as("active_period"),
-        max_by(col("header"), col("fetched_at")).as("header"))
-      .join(nextFile.withColumnRenamed("fetched_at", "last_seen_s"), Seq("last_seen_s"), "left")
-      .withColumn("routes", array_distinct(transform(col("routes_raw"), r => Routes.base(r))))
-      .withColumn("category",
-        // Planned work also posts types like "Reduced Service" or "Expect Delays"; its id says so
-        when(col("alert_type").startsWith("Planned") || col("alert_id").contains(":planned_work:"), "planned")
-          .when(col("alert_type").isin(infoTypes: _*) || lower(col("alert_type")).contains("elevator") ||
-            lower(col("alert_type")).contains("escalator"), "info")
-          .otherwise("unplanned"))
-      .withColumn("created", timestamp_seconds(col("created_s")))
-      .withColumn("first_seen", timestamp_seconds(col("first_seen_s")))
-      // Ended at the first saved file without it; still posted at the last fetch: active
-      // until the end of the recording
-      .withColumn("ended", when(col("last_seen_s") < lit(lastFetch) && col("next_fetch_s").isNotNull,
-        timestamp_seconds(col("next_fetch_s"))))
-      .withColumn("until", coalesce(col("ended"), lit(recEnd)))
-      .withColumn("incident_id", regexp_extract(col("alert_id"), "^(.*):[^:]*$", 1))
-      .withColumn("incident_id", when(col("incident_id") === "", col("alert_id")).otherwise(col("incident_id")))
+    val alerts = SubwayAlerts.load(spark, alertsDir, recEnd)
       .withColumn("is_new", col("created") >= lit(scoreFrom) && col("created") <= lit(alertUntil))
-      .drop("routes_raw")
       .cache()
 
     // ---- Episodes ----
@@ -447,5 +410,52 @@ object EvaluateSubway {
     val m = z * math.sqrt(p * (1 - p) / n + z * z / (4.0 * n * n))
     val d = 1 + z * z / n
     f"${(c - m) / d}%.3f to ${(c + m) / d}%.3f"
+  }
+}
+
+/** The MTA's recorded service alerts, one row per alert entry, classified as in EvaluateSubway
+ *  (planned, info, unplanned), with routes mapped to base routes, created/first_seen/ended/
+ *  until times and incident_id (the entry id before its last colon). Shared with
+ *  SubwayRouteModel, so both use the same ground truth. recEnd: "until" for alerts still up. */
+object SubwayAlerts {
+  def load(spark: SparkSession, alertsDir: String, recEnd: Timestamp): DataFrame = {
+    val alertSchema = new StructType()
+      .add("alert_id", StringType).add("alert_type", StringType)
+      .add("created_at", LongType).add("updated_at", LongType)
+      .add("active_period", ArrayType(ArrayType(LongType)))
+      .add("routes", ArrayType(StringType)).add("stops", ArrayType(StringType))
+      .add("header", StringType).add("feed_ts", LongType).add("fetched_at", LongType)
+    val rawAlerts = spark.read.schema(alertSchema).json(alertsDir)
+    val lastFetch = rawAlerts.agg(max("fetched_at")).head().getLong(0)
+    // Saved alert files: an alert ended when the next saved file no longer lists it
+    val nextFile = rawAlerts.select(col("fetched_at")).distinct()
+      .withColumn("next_fetch_s", lead(col("fetched_at"), 1).over(
+        org.apache.spark.sql.expressions.Window.orderBy("fetched_at")))
+    rawAlerts
+      .groupBy("alert_id")
+      .agg(max_by(col("alert_type"), col("fetched_at")).as("alert_type"),
+        min("created_at").as("created_s"),
+        min("fetched_at").as("first_seen_s"), max("fetched_at").as("last_seen_s"),
+        array_distinct(flatten(collect_list("routes"))).as("routes_raw"),
+        max_by(col("active_period"), col("fetched_at")).as("active_period"),
+        max_by(col("header"), col("fetched_at")).as("header"))
+      .join(nextFile.withColumnRenamed("fetched_at", "last_seen_s"), Seq("last_seen_s"), "left")
+      .withColumn("routes", array_distinct(transform(col("routes_raw"), r => Routes.base(r))))
+      .withColumn("category",
+        // Planned work also posts types like "Reduced Service" or "Expect Delays"; its id says so
+        when(col("alert_type").startsWith("Planned") || col("alert_id").contains(":planned_work:"), "planned")
+          .when(col("alert_type").isin(EvaluateSubway.infoTypes: _*) || lower(col("alert_type")).contains("elevator") ||
+            lower(col("alert_type")).contains("escalator"), "info")
+          .otherwise("unplanned"))
+      .withColumn("created", timestamp_seconds(col("created_s")))
+      .withColumn("first_seen", timestamp_seconds(col("first_seen_s")))
+      // Ended at the first saved file without it; still posted at the last fetch: active
+      // until the end of the recording
+      .withColumn("ended", when(col("last_seen_s") < lit(lastFetch) && col("next_fetch_s").isNotNull,
+        timestamp_seconds(col("next_fetch_s"))))
+      .withColumn("until", coalesce(col("ended"), lit(recEnd)))
+      .withColumn("incident_id", regexp_extract(col("alert_id"), "^(.*):[^:]*$", 1))
+      .withColumn("incident_id", when(col("incident_id") === "", col("alert_id")).otherwise(col("incident_id")))
+      .drop("routes_raw")
   }
 }

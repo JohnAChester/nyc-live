@@ -76,13 +76,13 @@ class Scorer(val model: ProbabilisticClassificationModel[MLVector, _]) extends S
 
 object Scorer {
   /** Loads a model saved by TrainModel; its metadata says which kind it is. */
-  def load(spark: SparkSession, path: String): Scorer = {
+  def load(spark: SparkSession, path: String, nFeatures: Int = Features.names.size): Scorer = {
     val meta = spark.read.text(s"$path/metadata").head().getString(0)
     val m: ProbabilisticClassificationModel[MLVector, _] =
       if (meta.contains("GBTClassificationModel")) GBTClassificationModel.load(path)
       else if (meta.contains("LogisticRegressionModel")) LogisticRegressionModel.load(path)
       else throw new IllegalArgumentException(s"Not a model TrainModel writes: $path")
-    require(m.numFeatures == Features.names.size, s"model has ${m.numFeatures} features")
+    require(m.numFeatures == nFeatures, s"model has ${m.numFeatures} features, expected $nFeatures")
     new Scorer(m)
   }
 }
