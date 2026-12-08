@@ -1,9 +1,11 @@
 [Unit]
-Description=nyc-live: publish to Redis every 5 minutes
+Description=nyc-live: publish to Redis, 10 minutes after the last run finished
 
 [Timer]
 OnBootSec=5min
-OnUnitActiveSec=5min
+# Counted from when the last run finished, not started: a run takes 3 to 9 minutes on this
+# 2-core box alongside the Spark jobs, so a fixed 5-minute start meant back-to-back runs.
+OnUnitInactiveSec=10min
 
 [Install]
 WantedBy=timers.target

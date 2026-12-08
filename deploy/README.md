@@ -8,7 +8,7 @@ static IP 52.86.172.3).
 GBFS + MTA feeds --> recorders --> StationAlerts + SubwayDisruptions (live) --> Parquet in out/
    every 60 s / 30 s                 Spark 4.3.0, local[2]                       |
                                                                                  v
-site's hero <-- /api/nyc-live, /api/nyc-live/trains (Vercel) <-- Upstash Redis <-- publisher, every 5 min
+site's hero <-- /api/nyc-live, /api/nyc-live/trains (Vercel) <-- Upstash Redis <-- publisher, 10 min after each run
 ```
 
 | Service (systemd) | What it does |
@@ -16,7 +16,7 @@ site's hero <-- /api/nyc-live, /api/nyc-live/trains (Vercel) <-- Upstash Redis <
 | `nyc-live-record-gbfs`, `nyc-live-record-subway` | `recorder/record_*.py`, writing to `/srv/nyc-live/data` |
 | `nyc-live-bikes` | StationAlerts live: `out/live` |
 | `nyc-live-subway` | SubwayDisruptions live: `out/subway-live` (waits for `out/live/events`) |
-| `nyc-live-publish.timer` | every 5 min: the site's `build-nyc-live-mock.py` over the last 26 hours, then `publish_redis.py` writes `nyc-live:24h` and `nyc-live:trains` (gzip + base64, 1-hour expiry) |
+| `nyc-live-publish.timer` | 10 min after each run finishes: the site's `build-nyc-live-mock.py` over the last 26 hours, then `publish_redis.py` writes `nyc-live:24h` and `nyc-live:trains` (gzip + base64, 1-hour expiry) |
 | `nyc-live-clean.timer` | hourly: recordings older than 2 days, job output older than 3 days, recorder logs trimmed |
 
 ## Sharing the server with Lumbr
