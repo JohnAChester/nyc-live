@@ -31,7 +31,8 @@ case "$1" in
       echo "Waiting for out/live/events from nyc-live-bikes." >&2
       exit 1
     fi
-    submit --class SubwayDisruptions "$JAR" live data/subway/trips data/subway/schedule out/subway-live \
+    # schedule-live: the scheduled gap as the hour's average (deploy/make_live_schedule.py).
+    submit --class SubwayDisruptions "$JAR" live data/subway/trips data/subway/schedule-live out/subway-live \
       bikeEvents=out/live/events stationInfo="$INFO" ;;
   *)
     echo "Usage: run-job.sh bikes|subway" >&2
