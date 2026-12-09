@@ -1,0 +1,15 @@
+Ticks 2026-12-07 00:00:00.0 to 2026-12-09 00:00:00.0 (NYC time): 24120, of which 5242 left out (an unplanned alert already up)
+Used: 18878, of which 1640 (8.69%) are followed by a new unplanned incident within 30 min
+Unplanned incidents created in the period: 142
+reference, flagged_15: area under precision-recall curve 0.129, under ROC curve 0.605
+logistic: area under precision-recall curve 0.116, under ROC curve 0.609
+gbt: area under precision-recall curve 0.134, under ROC curve 0.661
+Stream probability vs batch logistic: largest difference 8.47e-01
+Stream probability vs batch gbt: largest difference 0.00e+00
+Rule, threshold: alerts, precision (95% interval), recall (95% interval) of new incidents, F1, median lead
+  logistic    0.30:    17 alerts, precision 0.235 (0.10-0.47), recall 3/115 = 0.026 (0.01-0.07), F1 0.047, lead 7.0 min
+  gbt         0.30:   159 alerts, precision 0.164 (0.11-0.23), recall 19/115 = 0.165 (0.11-0.24), F1 0.164, lead 14.8 min
+  stream      0.30:   159 alerts, precision 0.164 (0.11-0.23), recall 19/115 = 0.165 (0.11-0.24), F1 0.164, lead 14.8 min
+  flagged_15  3.00:   628 alerts, precision 0.146 (0.12-0.18), recall 61/115 = 0.530 (0.44-0.62), F1 0.230, lead 15.3 min
+  flagged_15  8.00:   387 alerts, precision 0.140 (0.11-0.18), recall 39/115 = 0.339 (0.26-0.43), F1 0.198, lead 14.7 min
+Best model by F1 (ties: longer median lead): gbt at 0.30 (F1 0.164)
