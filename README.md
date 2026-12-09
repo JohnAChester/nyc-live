@@ -17,7 +17,7 @@ New York's transit systems publish live feeds that describe only the present. We
 
 Structured Streaming is the one tool. MLlib is only a library the streaming job calls. Both pipelines read recorded feed files with the file source and keep per-station or per-route state with `transformWithState` (RocksDB). The subway job uses event-time timers to flag platforms where no train arrives. The same jar runs live or as an exact replay of a recording, and every number in the report comes from a replay.
 
-**Where it stands.** Each task is trained on Friday evening and Saturday (Dec 4–5, 2026), and the model and threshold are chosen on Sunday. The choice is then scored once on Monday and Tuesday (Dec 7–8). Sunday chose boosted trees for both tasks: threshold 0.2 for bikes (F1 0.33) and 0.3 for the subway (F1 0.21, against 0.15 for the rule). **The holdout results are pending** (scheduled for the night of Tue Dec 8). The plan and every choice, each written down before the next step ran, are in [`PLAN.md`](PLAN.md).
+**Result.** Each task is trained on Friday evening and Saturday (Dec 4–5, 2026), the model and threshold are chosen on Sunday, and the choice is scored once on Monday and Tuesday (Dec 7–8). Each choice was written down before the next step ran. On that holdout the simple rule beat the model on both tasks: for Citi Bike, the one-bike rule over boosted trees (F1 0.49 against 0.42); for the subway, three flagged platforms over boosted trees (0.23 against 0.16). The bike model still ranks risk far better (area under the precision-recall curve 0.23 against 0.03) and warns slightly earlier (median 7 minutes against 5).
 
 ## 1. Software
 
@@ -48,15 +48,50 @@ Neither source publishes a history of its live feed, so the data is a recording 
 | Output | `data/status/status-<UTC time>.jsonl.gz`, `data/station_information/` | `data/subway/trips/trips-<UTC time>.jsonl.gz`, `data/subway/alerts/` |
 | Stop with | `data/STOP` or Ctrl+C | `data/STOP_SUBWAY` or Ctrl+C |
 | Used here | Fri Dec 4, 2026, 2:44 pm ET to Tue Dec 8 midnight | Fri Dec 4, 5:58 pm ET to Tue Dec 8 midnight |
-| License | Citi Bike Data Sharing Policy (`https://citibikenyc.com/data-sharing-policy`): usable as source material in non-commercial reports, not as a stand-alone dataset | MTA terms for data feeds (`https://www.mta.info/developers/terms-and-conditions`, updated Mar 13, 2024): free to use, but data may not be altered |
+| License | Citi Bike Data Sharing Policy (`https://citibikenyc.com/data-sharing-policy`): usable as source material in non-commercial reports, not as a stand-alone dataset | MTA terms for data feeds (`https://www.mta.info/developers/terms-and-conditions`, updated Mar 13, 2024): free to use, and may be redistributed from a non-MTA server; item 5: do not modify or delete the data (an app may use some but not all of it) |
 
 Both recorders write each file under a temporary name and rename it when complete, so Spark never reads a half-written file.
 
-**Getting the recording.** `data/` is not in git.
-- **Citi Bike:** the recording used in the report is available from the author on request, as source material for the report. Its file list and SHA-256 checksums are in `results/citibike/MANIFEST-final-input.txt` (Friday) and in the `MANIFEST.txt` that each step below writes.
-- **Subway:** the MTA's terms don't allow altered copies of its data, and the recording is a decoded subset, so it is not shared. Record your own. You get the same procedure on different days, with different numbers.
+**Getting the recordings.** `data/` is not in git. Both recordings used in the report are shared at:
 
-To record:
+https://drive.google.com/drive/folders/1-QkFM2vC37LzmI0YgAKIYWwnoZDc8jpi
+
+The Drive folder holds two folders, `JohnChester_CitiBike_Recording` and `JohnChester_Subway_Recording`. Download it (in Google Drive, the folder's menu → Download; Drive sends it as one or more zips, so extract those first). Below, `<bikes>` and `<subway>` are those two folders on your machine. Each has a `README.txt` with the same information as this section.
+
+| Folder | File | Contents |
+|---|---|---|
+| `<bikes>` | `citibike-status-2026-12-04-Fri.zip` | 557 snapshots, from 2:44 pm ET (recording start) to midnight |
+| | `citibike-status-2026-12-05-Sat.zip` … `-08-Tue.zip` | 1,432, 1,438, 1,413 and 1,425 snapshots |
+| | `station_information/` | station names, locations and capacity, one file per day |
+| | `SHA256SUMS.txt` | SHA-256 of every snapshot and station file |
+| `<subway>` | `subway-trips-2026-12-04-Fri.zip` | 724 trip snapshots, from 5:58 pm ET (recording start) to midnight |
+| | `subway-trips-2026-12-05-Sat.zip` … `-08-Tue.zip` | 2,874, 2,879, 2,879 and 2,855 trip snapshots |
+| | `subway-alerts.zip` | 840 alert files, Fri 5:58 pm to Wed Dec 9 1:15 am (the folder as it stood when the holdout was scored) |
+| | `subway-timetable.zip` | the MTA static timetable used (`gtfs_subway.zip`, downloaded Dec 4, unchanged) |
+| | `SHA256SUMS.txt` | SHA-256 of every file inside the zips |
+
+Each day zip holds one New York day (midnight to midnight, EST = UTC-5). Both recordings have the same two gaps over 2 minutes: about 3 minutes after 1:14 am on Sat Dec 5, and 13 minutes on Tue Dec 8 from about 7:15 to 7:28 pm.
+
+1. From `final-project/`, unzip every zip into `data/`. This creates `data/status/`, `data/subway/trips/`, `data/subway/alerts/` and `data/subway/static/`. Then copy the station files and unpack the timetable:
+   ```powershell
+   Get-ChildItem <bikes>\*.zip, <subway>\*.zip | ForEach-Object { Expand-Archive $_.FullName data -Force }
+   Copy-Item <bikes>\station_information data\station_information -Recurse
+   Expand-Archive data\subway\static\gtfs_subway.zip data\subway\static\gtfs -Force
+   ```
+   On Linux/macOS: `for z in <bikes>/*.zip <subway>/*.zip; do unzip -o "$z" -d data; done; cp -r <bikes>/station_information data/; unzip -o data/subway/static/gtfs_subway.zip -d data/subway/static/gtfs`
+2. Optional: check the files against the checksums (paths in each `SHA256SUMS.txt` are relative to `data/`):
+   ```powershell
+   cd data
+   Get-Content <bikes>\SHA256SUMS.txt, <subway>\SHA256SUMS.txt | ForEach-Object { $h, $f = $_ -split '  ', 2; if ((Get-FileHash $f).Hash -ne $h.ToUpper()) { "MISMATCH $f" } }
+   cd ..
+   ```
+   On Linux/macOS: `cd data && sha256sum -c <bikes>/SHA256SUMS.txt <subway>/SHA256SUMS.txt`. No output (PowerShell) or all `OK` means the copy is exact.
+
+You should then have `data/status/` with 6,265 files, `data/station_information/` with 5, `data/subway/trips/` with 12,211 and `data/subway/alerts/` with 840. Sections 3 and 4 run on them with no changes. Each freeze step also writes a `MANIFEST.txt` of what it copied; Friday's bike manifest should match `results/citibike/MANIFEST-final-input.txt`.
+
+**About the subway data.** It comes from the MTA's public feeds and is redistributed under the MTA's terms for data feeds; this project is not licensed or endorsed by the MTA, and the data is not claimed to be accurate, complete or timely. The recorder decodes each binary feed and keeps only the fields the project uses, with values as the feed gave them. The timetable is the MTA's file, unchanged.
+
+**Recording your own.** To run on other days, record both feeds (for the subway task, only `record_subway.py` and the timetable are needed):
 ```powershell
 python recorder\record_gbfs.py          # leave running
 python recorder\record_subway.py        # leave running, in a second terminal
@@ -65,7 +100,7 @@ curl.exe -L -o data\subway\static\gtfs_subway.zip https://rrgtfsfeeds.s3.amazona
 Expand-Archive data\subway\static\gtfs_subway.zip data\subway\static\gtfs -Force
 ```
 
-**Your own dates.** The scripts below use the report's dates (Fri Dec 4 to Tue Dec 8, 2026). For a new recording, start on a Friday and change the dates in the `freeze_day.py` commands, the `from=`/`until=` arguments in `experiments\subway-model.ps1`, and the Saturday date in `experiments\train.ps1`.
+**Your own dates.** The scripts below use the report's dates (Fri Dec 4 to Tue Dec 8, 2026), which match the shared recordings. For a new recording, start on a Friday and change the dates in the `freeze_day.py` commands, the `from=`/`until=` arguments in `experiments\subway-model.ps1`, and the Saturday date in `experiments\train.ps1`.
 
 **Freezing days for replay.** `experiments/freeze_day.py <first day> <days> <out dir> [<source dir> <prefix>]` copies whole New York days (midnight to midnight) into `<out dir>\input`. It sets each file's modification time from the time in its name, because Spark's file source reads files in modification-time order and copying resets those times. It then writes `<out dir>\MANIFEST.txt` with a SHA-256 per file, so you can check you replay the same files.
 
@@ -105,7 +140,7 @@ The replay is `SubwayDisruptions replay <trips dir> <schedule dir> <out dir>` wi
 
 ## 5. Settings that change a result
 
-All are command-line arguments with these defaults, fixed in `PLAN.md` before the results they affect were seen.
+All are command-line arguments with these defaults, fixed before the results they affect were seen.
 
 | Setting | Value |
 |---|---|
@@ -158,6 +193,4 @@ All four are identical (`results/streaming-tests.txt`). The first version failed
 | `tests/` | The streaming checks in section 6 |
 | `run.cmd` | Build and run single jobs on Windows |
 | `results/` | Outputs used in the report, including the trained models |
-| `PLAN.md` | Plan, with each choice recorded before the next step ran |
-| `SUBWAY.md` | Earlier subway work: the incident detector and its evaluation against MTA alerts |
 | `deploy/` | The live deployment on a small server (not needed for reproduction) |
