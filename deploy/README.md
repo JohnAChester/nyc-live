@@ -19,6 +19,8 @@ site's hero <-- /api/nyc-live, /api/nyc-live/trains (Vercel) <-- Upstash Redis <
 | `nyc-live-publish.timer` | 10 min after each run finishes: the site's `build-nyc-live-mock.py` over the last 26 hours, then `publish_redis.py` writes `nyc-live:24h` and `nyc-live:trains` (gzip + base64, 1-hour expiry) |
 | `nyc-live-clean.timer` | hourly: recordings older than 2 days, job output older than 3 days, recorder logs trimmed |
 
+The server keeps only 2 days of recordings; the full history lives on the laptop. `deploy/pull_recordings.py`, run nightly at 3:30 am by the Windows scheduled task "nyc-live pull recordings" (or as soon as the laptop is on after a missed run), copies every finished file it does not have into `data/server/` and appends a line to `data/server/pull.log`. A run must happen within 2 days of a file's recording, or that file is lost.
+
 ## Sharing the server with Lumbr
 
 Everything runs in `nyc-live.slice`: MemoryHigh 2.5 GB, MemoryMax 3 GB, CPU and I/O weight 20 (Lumbr has
@@ -39,6 +41,12 @@ ssh ubuntu@52.86.172.3 'mkdir -p /tmp/b && tar -xzf /tmp/nyc-live-bundle.tgz -C 
 
 `setup.sh` installs Spark once (checksum checked), the publisher's Python (pandas, pyarrow), the code and
 the units, and restarts the jobs; they resume from their checkpoints in `out/`.
+
+The live subway job reads `data/subway/schedule-live`, which `setup.sh` derives from `data/subway/schedule`
+with `make_live_schedule.py`: the scheduled gap is the hour's average (60 / trains) rather than its
+median. Where two services share a platform and arrive in pairs, the median is the short gap inside a
+pair (the A at Euclid Av overnight: 2.5 min, though a train comes every 10 min on average), so ordinary
+waits were flagged. The paper's experiments keep the median table.
 
 Redis: `/etc/nyc-live/redis.env` (root-only) holds `KV_REST_API_URL` and `KV_REST_API_TOKEN`. Vercel
 keeps the token as a sensitive variable, so it can't be pulled; paste it from the Upstash console with

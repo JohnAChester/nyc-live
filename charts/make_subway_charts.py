@@ -1,4 +1,4 @@
-"""Charts for the phase 2 report (SUBWAY.md).
+"""Charts for the subway work (phase 2).
 
 Usage:
     python charts/make_subway_charts.py [subway out dir] [charts dir]

@@ -42,6 +42,9 @@ install -o nyclive -g nyclive -m 644 "$B/stationalerts.jar" /srv/nyc-live/statio
 rm -rf /srv/nyc-live/recorder /srv/nyc-live/deploy /srv/nyc-live/site /srv/nyc-live/data/subway/schedule /srv/nyc-live/data/subway/static
 cp -r "$B/recorder" "$B/deploy" "$B/site" /srv/nyc-live/
 cp -r "$B/data/subway/schedule" "$B/data/subway/static" /srv/nyc-live/data/subway/
+# The live job's timetable: the scheduled gap as the hour's average (see the script).
+/srv/nyc-live/venv/bin/python "$B/deploy/make_live_schedule.py" \
+  /srv/nyc-live/data/subway/schedule /srv/nyc-live/data/subway/schedule-live
 chown -R nyclive:nyclive /srv/nyc-live
 chmod +x /srv/nyc-live/deploy/*.sh
 # Run with sudo, so only root may change it.

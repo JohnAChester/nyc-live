@@ -97,7 +97,7 @@ case class SubwayParams(
     radiusM: Double = 400,       // docks within this distance of a platform are "nearby"
     nearBeforeMin: Int = 15,     // query 4 joins bike changes from this long before a flag...
     nearAfterMin: Int = 30,      // ...to this long after
-    routeFeatures: Boolean = false, // query 5: route-alert features every 5 min (PLAN.md phase 2b)
+    routeFeatures: Boolean = false, // query 5: route-alert features every 5 min
     routeModel: String = "")     // query 5 with an MLlib model folder: its probability at every tick
 
 object SubwayParams {

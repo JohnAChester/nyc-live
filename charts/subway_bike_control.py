@@ -1,6 +1,6 @@
 # John Chester | CISC 5950 Big Data Computing | Phase 2 (subway) | 12/4/2026
 #
-# subway_bike_control.py: a check of the bike effect (SUBWAY.md) with a second control,
+# subway_bike_control.py: a check of the bike effect with a second control,
 # added after the main measure was seen (not pre-registered).
 #
 # EvaluateSubway's bike lift compares docks near an episode's platforms with ALL docks in the

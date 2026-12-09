@@ -1,6 +1,6 @@
 // John Chester | CISC 5950 Big Data Computing | Practical project | 12/5/2026
 //
-// TrainModel: trains the learned alert model (PLAN.md section 5c) with Spark MLlib, in batch.
+// TrainModel: trains the learned alert model with Spark MLlib, in batch.
 //
 // Input: the events of StationAlerts replays run with emitFeatures=true, whose "reading"
 // events carry each reading's features (Features.scala); one or more replays (days),
@@ -13,7 +13,7 @@
 // right after emptying is not a new empty-out, so readings in that bounce are negatives,
 // as the scorer would treat an alert there.
 //
-// Two models, settings fixed in PLAN.md 5c (no tuning here):
+// Two models, settings fixed in advance (no tuning here):
 //   logistic regression (regParam 0.01, standardized features, 100 iterations)
 //   gradient-boosted trees (50 trees of depth 4, step 0.1, subsampling 0.8, seed 42)
 // Saved as MLlib models in <model dir>/logistic and <model dir>/gbt; StationAlerts loads one

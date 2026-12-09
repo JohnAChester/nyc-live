@@ -6,10 +6,10 @@ Takes the snapshots from midnight to midnight New York time (EST, UTC-5, in Dece
 <days> days starting <date>, copies them to <out dir>/input, and runs
 recorder/prepare_replay.py on that copy (file times = snapshot times, manifest with
 SHA-256 in <out dir>/MANIFEST.txt). Used for the Saturday model choice and the
-Monday-Tuesday holdout (PLAN.md sections 5b and 5c).
+Monday-Tuesday holdout.
 
 Usage (from final-project/):  python experiments/freeze_day.py 2026-12-05 1 out/model/sat
-Subway trips (PLAN.md phase 2b): ... 2026-12-04 3 out/subway-model data/subway/trips trips-
+Subway trips: ... 2026-12-04 3 out/subway-model data/subway/trips trips-
 """
 
 import datetime as dt

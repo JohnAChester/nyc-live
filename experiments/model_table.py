@@ -1,4 +1,4 @@
-"""Rank the model runs of experiments/model-select.ps1 and print the choice (PLAN.md 5c).
+"""Rank the model runs of experiments/model-select.ps1 and print the choice.
 
 John Chester | CISC 5950 Big Data Computing | Practical project | 12/5/2026
 
