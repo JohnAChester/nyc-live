@@ -1,5 +1,5 @@
 # The live recording grows ~90 MB/day. The Citi Bike part is packaged as source material for the report
-# when the analysis is done; data/subway (MTA) is never published (MTA terms, item 5; see SUBWAY.md).
+# when the analysis is done; data/subway (MTA) is never published (MTA terms, item 5).
 data/
 # Spark job outputs and checkpoints (results worth keeping are copied to results/)
 out/

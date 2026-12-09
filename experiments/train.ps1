@@ -1,6 +1,6 @@
 # John Chester | CISC 5950 Big Data Computing | Practical project | 12/5/2026
 #
-# Trains the learned model on Friday 12/4 and Saturday 12/5 (PLAN.md section 5c):
+# Trains the learned model on Friday 12/4 and Saturday 12/5:
 #   1. freezes Saturday's snapshots into out\model\sat\input (Friday's are out\final\input)
 #   2. replays both days with emitFeatures=true (every reading with its features)
 #   3. TrainModel train on both -> results\citibike\model\logistic, ...\gbt, train-summary.txt

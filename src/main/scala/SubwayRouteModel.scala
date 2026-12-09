@@ -1,6 +1,6 @@
 // John Chester | CISC 5950 Big Data Computing | Phase 2b (subway route model) | 12/7/2026
 //
-// SubwayRouteModel: trains and scores the route-alert model (PLAN.md phase 2b), in batch.
+// SubwayRouteModel: trains and scores the route-alert model, in batch.
 //
 // Input: the "routes" output of SubwayDisruptions run with routeFeatures=true (or
 // routeModel=): one row per route, direction and 5-minute tick, with RouteFeatures' 13
@@ -12,7 +12,7 @@
 // Ticks when an unplanned alert on the route is already up are "left out": not trained or
 // scored on, and no rule fires there.
 //
-// train: logistic regression and gradient-boosted trees, settings fixed in PLAN.md 2b, on
+// train: logistic regression and gradient-boosted trees, settings fixed in advance, on
 //   the ticks in [from, until) -> <model dir>/logistic, <model dir>/gbt, train-summary.txt
 // evaluate: scores each rule on the ticks in [from, until) -> <results dir>/rules.csv,
 //   summary.txt. Rules: each model at each threshold (batch transform of the saved models,

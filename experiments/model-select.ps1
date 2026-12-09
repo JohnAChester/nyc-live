@@ -1,6 +1,6 @@
 # John Chester | CISC 5950 Big Data Computing | Practical project | 12/5/2026
 #
-# Choice of the learned model and its threshold on Sunday 12/6 (PLAN.md section 5c).
+# Choice of the learned model and its threshold on Sunday 12/6.
 # Replays the frozen day once per model (logistic, gbt) and threshold, with the MLlib model
 # running inside the streaming job, scores each with EvaluateAlerts, and ranks them
 # (experiments/model_table.py). Also writes the area under the precision-recall curve of

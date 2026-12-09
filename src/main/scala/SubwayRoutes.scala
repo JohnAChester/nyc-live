@@ -1,6 +1,6 @@
 // John Chester | CISC 5950 Big Data Computing | Phase 2b (subway route model) | 12/7/2026
 //
-// Query 5 of SubwayDisruptions (PLAN.md phase 2b): per route and direction, every 5 minutes
+// Query 5 of SubwayDisruptions: per route and direction, every 5 minutes
 // of event time (a "tick"), the features of the route-alert model, and the model's
 // probability when one is loaded (routeModel=<MLlib model folder>).
 //

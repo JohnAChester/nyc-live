@@ -13,7 +13,7 @@
 // Route variants run on the same tracks as their base route and are merged with it:
 // 6X -> 6, 7X -> 7, FX -> F (Routes.base). The realtime feed is mapped the same way.
 //
-// days=true (PLAN.md phase 2b) writes four calendar-day profiles instead, with a day_type
+// days=true writes four calendar-day profiles instead, with a day_type
 // column (Mon, TueFri, Sat, Sun) and trains_next_hour: a calendar day's trains are its own
 // service's trips before 24:00 plus the previous day's service's trips after 24:00, so weekend
 // gaps are compared with the weekend timetable. SubwayDisruptions joins on day_type when the
@@ -89,7 +89,7 @@ object SubwaySchedule {
       // One service day type, hours folded into 0-23 (the phase 2 table)
       headwaysOf(departures(service), Nil).orderBy("route_id", "stop_id", "hour")
     } else {
-      // Calendar-day profiles (PLAN.md phase 2b): a calendar day's trains are its own service's
+      // Calendar-day profiles: a calendar day's trains are its own service's
       // trips before 24:00 plus the previous day's service's trips after 24:00. Each profile
       // carries trains_next_hour (hour 23 reads hour 0 of the same profile).
       val profiles = Seq(("Mon", "Weekday", "Sunday"), ("TueFri", "Weekday", "Weekday"),

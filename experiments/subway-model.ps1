@@ -1,6 +1,6 @@
 # John Chester | CISC 5950 Big Data Computing | Phase 2b | 12/7/2026
 #
-# The learned subway route-alert model (PLAN.md phase 2b), step by step. From final-project\:
+# The learned subway route-alert model, step by step. From final-project\:
 #
 #   powershell -ExecutionPolicy Bypass -File experiments\subway-model.ps1 -Step schedule
 #       calendar-day timetable -> data\subway\schedule-days

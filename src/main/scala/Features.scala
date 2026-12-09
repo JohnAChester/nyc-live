@@ -1,6 +1,6 @@
 // John Chester | CISC 5950 Big Data Computing | Practical project | 12/5/2026
 //
-// Features for the learned model (PLAN.md section 5c), and the model itself as the
+// Features for the learned model, and the model itself as the
 // streaming job evaluates it.
 //
 // Features.compute runs inside StationTracker at every reading, on the station's last

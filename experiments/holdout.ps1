@@ -1,6 +1,6 @@
 # John Chester | CISC 5950 Big Data Computing | Practical project | 12/5/2026
 #
-# The holdout, Monday 12/7 and Tuesday 12/8, scored once (PLAN.md sections 5b and 5c):
+# The holdout, Monday 12/7 and Tuesday 12/8, scored once:
 #   run "chosen":  the drain-rate and baseline settings chosen in 5b, and the model chosen in 5c
 #   run "default": drain rate window 15 / horizon 20 (fixed rule), baseline at 2 bikes
 #   features:      every reading, for the area under the precision-recall curve (TrainModel auc)
