@@ -19,6 +19,8 @@ site's hero <-- /api/nyc-live, /api/nyc-live/trains (Vercel) <-- Upstash Redis <
 | `nyc-live-publish.timer` | 10 min after each run finishes: the site's `build-nyc-live-mock.py` over the last 26 hours, then `publish_redis.py` writes `nyc-live:24h` and `nyc-live:trains` (gzip + base64, 1-hour expiry) |
 | `nyc-live-clean.timer` | hourly: recordings older than 2 days, job output older than 3 days, recorder logs trimmed |
 
+The server keeps only 2 days of recordings; the full history lives on the laptop. `deploy/pull_recordings.py`, run nightly at 3:30 am by the Windows scheduled task "nyc-live pull recordings" (or as soon as the laptop is on after a missed run), copies every finished file it does not have into `data/server/` and appends a line to `data/server/pull.log`. A run must happen within 2 days of a file's recording, or that file is lost.
+
 ## Sharing the server with Lumbr
 
 Everything runs in `nyc-live.slice`: MemoryHigh 2.5 GB, MemoryMax 3 GB, CPU and I/O weight 20 (Lumbr has
