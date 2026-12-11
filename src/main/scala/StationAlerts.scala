@@ -296,6 +296,9 @@ object StationAlerts {
     spark.streams.addListener(new ProgressLog(if (localOut) Some(s"$outDir/progress.jsonl") else None))
 
     val trigger = if (live) Trigger.ProcessingTime("1 minute") else Trigger.AvailableNow()
+    // Live: each sink log keeps 30 hours of files (the site reads 26), so it and the queries
+    // that read it stay small. Unbounded, they grew to 100+ MB and pushed CPU past the burst baseline.
+    val retention = if (live) "30h" else "3650d"
 
     // Station names, locations and capacity (a static table, joined to the stream)
     val stations = spark.read.option("multiLine", "true").json(infoFile)
@@ -342,6 +345,7 @@ object StationAlerts {
       .queryName("events")
       .format("parquet")
       .option("path", s"$outDir/events")
+      .option("retention", retention)
       .option("checkpointLocation", s"$outDir/checkpoint/events")
       .outputMode("append")
       .trigger(trigger)
@@ -374,6 +378,7 @@ object StationAlerts {
       .queryName("citywide")
       .format("parquet")
       .option("path", s"$outDir/citywide")
+      .option("retention", retention)
       .option("checkpointLocation", s"$outDir/checkpoint/citywide")
       .outputMode("append")
       .trigger(trigger)

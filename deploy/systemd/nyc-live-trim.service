@@ -1,0 +1,12 @@
+[Unit]
+Description=nyc-live: stop the Spark jobs, trim their file-source logs, start them again
+
+[Service]
+Type=oneshot
+WorkingDirectory=/srv/nyc-live
+# The subway job reads the bike job's output: stop it first, start it last.
+ExecStartPre=/bin/systemctl stop nyc-live-subway nyc-live-bikes
+ExecStart=/usr/bin/python3 /srv/nyc-live/deploy/trim-source-logs.py /srv/nyc-live/out
+ExecStartPost=/bin/systemctl start nyc-live-bikes
+ExecStartPost=/bin/sleep 20
+ExecStartPost=/bin/systemctl start nyc-live-subway

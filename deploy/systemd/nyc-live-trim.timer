@@ -1,0 +1,9 @@
+[Unit]
+Description=nyc-live: trim the Spark jobs' file-source logs daily at 08:30 UTC (3:30 am New York)
+
+[Timer]
+OnCalendar=*-*-* 08:30:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -53,7 +53,7 @@ chown root:root /srv/nyc-live/deploy/set-redis-token.sh
 # 5. Services.
 cp /srv/nyc-live/deploy/systemd/* /etc/systemd/system/
 systemctl daemon-reload
-systemctl enable --now nyc-live-record-gbfs nyc-live-record-subway nyc-live-clean.timer
+systemctl enable --now nyc-live-record-gbfs nyc-live-record-subway nyc-live-clean.timer nyc-live-trim.timer
 systemctl enable nyc-live-bikes nyc-live-subway
 systemctl restart nyc-live-record-gbfs nyc-live-record-subway nyc-live-bikes nyc-live-subway
 if [ -f /etc/nyc-live/redis.env ]; then
