@@ -108,6 +108,7 @@ object Armed {
 }
 
 case class Params(
+    citywide: Boolean = false, // live: also run query 2 (replays always do; the site doesn't read it)
     windowMin: Int = 15,     // drain rate is fitted over this many minutes of reports
     horizonMin: Double = 20, // alert if projected to empty within this many minutes
     rearm: Int = 4,          // a rule can fire again once the station has this many bikes
@@ -138,6 +139,7 @@ object Params {
   private def set(p: Params, kv: String): Params = {
     kv.split("=", 2) match {
       case Array("windowMin", v)     => p.copy(windowMin = v.toInt)
+      case Array("citywide", v)      => p.copy(citywide = v.toBoolean)
       case Array("horizonMin", v)    => p.copy(horizonMin = v.toDouble)
       case Array("rearm", v)         => p.copy(rearm = v.toInt)
       case Array("low", v)           => p.copy(low = v.toInt)
@@ -296,6 +298,9 @@ object StationAlerts {
     spark.streams.addListener(new ProgressLog(if (localOut) Some(s"$outDir/progress.jsonl") else None))
 
     val trigger = if (live) Trigger.ProcessingTime("1 minute") else Trigger.AvailableNow()
+    // Live: each sink log keeps 30 hours of files (the site reads 26), so it and the queries
+    // that read it stay small. Unbounded, they grew to 100+ MB and pushed CPU past the burst baseline.
+    val retention = if (live) "30h" else "3650d"
 
     // Station names, locations and capacity (a static table, joined to the stream)
     val stations = spark.read.option("multiLine", "true").json(infoFile)
@@ -342,6 +347,7 @@ object StationAlerts {
       .queryName("events")
       .format("parquet")
       .option("path", s"$outDir/events")
+      .option("retention", retention)
       .option("checkpointLocation", s"$outDir/checkpoint/events")
       .outputMode("append")
       .trigger(trigger)
@@ -374,6 +380,7 @@ object StationAlerts {
       .queryName("citywide")
       .format("parquet")
       .option("path", s"$outDir/citywide")
+      .option("retention", retention)
       .option("checkpointLocation", s"$outDir/checkpoint/citywide")
       .outputMode("append")
       .trigger(trigger)
@@ -381,8 +388,10 @@ object StationAlerts {
 
     if (live) {
       // Query 2 reads Query 1's output folder, which must exist first
-      while (eventsQuery.lastProgress == null && eventsQuery.isActive) Thread.sleep(1000)
-      startCitywide()
+      if (p.citywide) {
+        while (eventsQuery.lastProgress == null && eventsQuery.isActive) Thread.sleep(1000)
+        startCitywide()
+      }
       spark.streams.awaitAnyTermination()
     } else {
       eventsQuery.awaitTermination()

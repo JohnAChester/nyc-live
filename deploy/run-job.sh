@@ -32,8 +32,9 @@ case "$1" in
       exit 1
     fi
     # schedule-live: the scheduled gap as the hour's average (deploy/make_live_schedule.py).
-    submit --class SubwayDisruptions "$JAR" live data/subway/trips data/subway/schedule-live out/subway-live \
-      bikeEvents=out/live/events stationInfo="$INFO" ;;
+    # No bikeEvents=/stationInfo=: the stream-stream join (query 4, near_bikes) is for the
+    # paper's replays. The site doesn't read it, and live it held the largest checkpoint.
+    submit --class SubwayDisruptions "$JAR" live data/subway/trips data/subway/schedule-live out/subway-live ;;
   *)
     echo "Usage: run-job.sh bikes|subway" >&2
     exit 2 ;;

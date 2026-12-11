@@ -383,6 +383,9 @@ object SubwayDisruptions {
     val localOut = !outDir.contains("://")
     spark.streams.addListener(new ProgressLog(if (localOut) Some(s"$outDir/progress.jsonl") else None))
     val trigger = if (live) Trigger.ProcessingTime("30 seconds") else Trigger.AvailableNow()
+    // Live: each sink log keeps 30 hours of files (the site reads 26), so it and the queries
+    // that read it stay small. Unbounded, they grew to 100+ MB and pushed CPU past the burst baseline.
+    val retention = if (live) "30h" else "3650d"
 
     // ---- Query 1: train passages ----
     val snaps = spark.readStream
@@ -418,6 +421,7 @@ object SubwayDisruptions {
       .queryName("passages")
       .format("parquet")
       .option("path", s"$outDir/passages")
+      .option("retention", retention)
       .option("checkpointLocation", s"$outDir/checkpoint/passages")
       .outputMode("append")
       .trigger(trigger)
@@ -459,6 +463,7 @@ object SubwayDisruptions {
       .queryName("gaps")
       .format("parquet")
       .option("path", s"$outDir/gaps")
+      .option("retention", retention)
       .option("checkpointLocation", s"$outDir/checkpoint/gaps")
       .outputMode("append")
       .trigger(trigger)
@@ -486,6 +491,7 @@ object SubwayDisruptions {
       .queryName("incidents")
       .format("parquet")
       .option("path", s"$outDir/incidents")
+      .option("retention", retention)
       .option("checkpointLocation", s"$outDir/checkpoint/incidents")
       .outputMode("append")
       .trigger(trigger)
@@ -526,6 +532,7 @@ object SubwayDisruptions {
         .queryName("near_bikes")
         .format("parquet")
         .option("path", s"$outDir/near_bikes")
+        .option("retention", retention)
         .option("checkpointLocation", s"$outDir/checkpoint/near_bikes")
         .outputMode("append")
         .trigger(trigger)
@@ -551,6 +558,7 @@ object SubwayDisruptions {
         .queryName("routes")
         .format("parquet")
         .option("path", s"$outDir/routes")
+        .option("retention", retention)
         .option("checkpointLocation", s"$outDir/checkpoint/routes")
         .outputMode("append")
         .trigger(trigger)
