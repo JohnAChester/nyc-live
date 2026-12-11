@@ -13,4 +13,11 @@ for f in data/recorder.log data/subway_recorder.log; do
     tail -n 5000 "$f" > "$f.tmp" && cat "$f.tmp" > "$f" && rm -f "$f.tmp"
   fi
 done
+# The jobs' progress logs (one JSON line per batch): keep the last 5,000 lines. The
+# listener opens the file for each line, so replacing it is safe.
+for f in out/live/progress.jsonl out/subway-live/progress.jsonl; do
+  if [ -f "$f" ] && [ "$(wc -l < "$f")" -gt 20000 ]; then
+    tail -n 5000 "$f" > "$f.tmp" && mv "$f.tmp" "$f"
+  fi
+done
 df -h / | tail -n 1
