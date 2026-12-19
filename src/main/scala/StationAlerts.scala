@@ -197,7 +197,7 @@ class StationTracker(p: Params, scorer: Option[Scorer] = None)
         val n = win.map(_.reported.getTime).distinct.size
 
         val feats = if (scorer.isDefined || p.emitFeatures) Features.compute(hist) else null
-        val prob = scorer.map(_.probability(feats)).getOrElse(-1.0)
+        val prob = scorer.map(_.probability(feats, r.station_id, r.time.getTime)).getOrElse(-1.0)
         if (p.emitFeatures)
           out += StationEvent("reading", "", stationId, r.time, r.bikes, 0, drain, toEmpty, n, 0, 0, "",
             prob, feats.toSeq)
@@ -335,7 +335,7 @@ object StationAlerts {
       .as[Reading]
 
     // The trained model, if given, is loaded once here and shipped with the processor
-    val scorer = if (p.model.nonEmpty) Some(Scorer.load(spark, p.model)) else None
+    val scorer = if (p.model.nonEmpty) Some(Scorer.load(spark, p.model, Bikes)) else None
     scorer.foreach(sc => println(s"Model: $sc from ${p.model}, threshold ${p.threshold}"))
 
     val events = readings

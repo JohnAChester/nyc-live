@@ -136,7 +136,7 @@ class RouteTracker(scorer: Option[Scorer]) extends StatefulProcessor[String, Gap
     var stopped = false
     while (!stopped && tick <= wm) {
       val f = RouteFeatures.compute(evs, tick)
-      out += RouteTick(route, dir, new Timestamp(tick), f.toSeq, scorer.map(_.probability(f)).getOrElse(-1.0))
+      out += RouteTick(route, dir, new Timestamp(tick), f.toSeq, scorer.map(_.probability(f, key, tick)).getOrElse(-1.0))
       val lastEvent = evs.iterator.map(_.time).filter(_ <= tick).foldLeft(Long.MinValue)(math.max)
       if (tick - lastEvent >= RouteFeatures.stopAfterMs) stopped = true
       else tick += RouteFeatures.tickMs

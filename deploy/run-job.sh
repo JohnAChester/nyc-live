@@ -24,7 +24,9 @@ submit() {
 
 case "$1" in
   bikes)
-    submit --class StationAlerts "$JAR" live data/status "$INFO" out/live ;;
+    # low=1: alert at the last bike. The default (2 or fewer) scores F1 0.27 against 0.44 on
+    # 12/12-12/17: it fires early, then stays silent when the station does run empty.
+    submit --class StationAlerts "$JAR" live data/status "$INFO" out/live low=1 ;;
   subway)
     # Joins the bike job's events, so wait until it has written some.
     if [ ! -d out/live/events/_spark_metadata ]; then

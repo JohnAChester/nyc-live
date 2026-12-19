@@ -543,7 +543,7 @@ object SubwayDisruptions {
     val withRoutes = p.routeFeatures || p.routeModel.nonEmpty
     def startRoutes(): StreamingQuery = {
       val scorer = Some(p.routeModel).filter(_.nonEmpty)
-        .map(Scorer.load(spark, _, RouteFeatures.names.size))
+        .map(Scorer.load(spark, _, Subway))
       println(s"Route model: ${scorer.getOrElse("none")}")
       spark.readStream
         .schema(Encoders.product[GapEvent].schema)

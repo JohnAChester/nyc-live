@@ -66,23 +66,30 @@ object Features {
 }
 
 /** A trained MLlib model (logistic regression or gradient-boosted trees), loaded on the
- *  driver and shipped with the stateful processor, which calls it once per reading.
+ *  driver and shipped with the stateful processor, which calls it once per reading (bikes)
+ *  or tick (subway). It adds the model's extra inputs (ExtraFeatures) to the base ones.
  *  `predictProbability` is MLlib's own scoring of a single feature vector, the same code
  *  `transform` runs on a DataFrame. */
-class Scorer(val model: ProbabilisticClassificationModel[MLVector, _]) extends Serializable {
-  def probability(x: Array[Double]): Double = model.predictProbability(Vectors.dense(x))(1)
-  override def toString: String = model.getClass.getSimpleName
+class Scorer(val model: ProbabilisticClassificationModel[MLVector, _], val spec: FeatureSpec,
+    val history: History) extends Serializable {
+  /** `base`: the task's base inputs; `key`: station_id, or "route_id|direction". */
+  def probability(base: Array[Double], key: String, timeMs: Long): Double =
+    model.predictProbability(Vectors.dense(base ++ ExtraFeatures.compute(spec, key, timeMs, history)))(1)
+  override def toString: String =
+    model.getClass.getSimpleName + (if (spec.groups.isEmpty) "" else spec.groups.mkString(" + ", " + ", ""))
 }
 
 object Scorer {
-  /** Loads a model saved by TrainModel; its metadata says which kind it is. */
-  def load(spark: SparkSession, path: String, nFeatures: Int = Features.names.size): Scorer = {
+  /** Loads <model folder>/gbt or /logistic as saved by TrainModel or SubwayRouteModel; its
+   *  metadata says which kind it is, and the folder's features.json which inputs it needs. */
+  def load(spark: SparkSession, path: String, task: Task): Scorer = {
     val meta = spark.read.text(s"$path/metadata").head().getString(0)
     val m: ProbabilisticClassificationModel[MLVector, _] =
       if (meta.contains("GBTClassificationModel")) GBTClassificationModel.load(path)
       else if (meta.contains("LogisticRegressionModel")) LogisticRegressionModel.load(path)
       else throw new IllegalArgumentException(s"Not a model TrainModel writes: $path")
-    require(m.numFeatures == nFeatures, s"model has ${m.numFeatures} features, expected $nFeatures")
-    new Scorer(m)
+    val (spec, history) = ModelSpec.read(spark, new java.io.File(path).getAbsoluteFile.getParent, task)
+    ModelSpec.check(m.numFeatures, spec, path)
+    new Scorer(m, spec, history)
   }
 }

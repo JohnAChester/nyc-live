@@ -26,9 +26,14 @@
 //
 // Usage:
 //   spark-submit --class SubwayRouteModel --master local[*] <jar> train <routes dir>[,...] <alerts dir> \
-//       <model dir> from=<NY local time> until=<NY local time> [horizonMin=30]
+//       <model dir> from=<NY local time> until=<NY local time> [horizonMin=30] \
+//       [groups=time+dow+history] [historyK=60]
 //   spark-submit --class SubwayRouteModel --master local[*] <jar> evaluate <routes dir>[,...] <alerts dir> \
-//       <model dir> <results dir> from=... until=... [horizonMin=30] [thresholds=0.05,0.1,...]
+//       <model dir> <results dir> from=... until=... [horizonMin=30] [thresholds=0.05,0.1,...] \
+//       [scored=<folder>] [policies=<csv>: other ways to alert, see AlertPolicy]
+//   spark-submit --class SubwayRouteModel --master local[*] <jar> lasso <routes dir>[,...] <alerts dir> \
+//       <results file> from=... until=... validFrom=... validUntil=... groups=... [horizonMin=30]
+// groups, historyK, scored and lasso work as in TrainModel.
 
 import java.io.{File, PrintWriter}
 import java.sql.Timestamp
@@ -49,10 +54,16 @@ object SubwayRouteModel {
     def f1: Double = { val p = precision; val r = recall; if (p + r > 0) 2 * p * r / (p + r) else 0.0 }
   }
 
+  /** The ticks to learn from or rank: no unplanned alert up yet, and a label that doesn't
+   *  look past the period's end (it would read the next day's incidents). */
+  def usable(ticks: DataFrame, until: Timestamp, horizonMs: Long): DataFrame =
+    ticks.filter(!col("left_out") && col("time") <= lit(new Timestamp(until.getTime - horizonMs)))
+
   def main(args: Array[String]): Unit = {
     val usage = "Usage: SubwayRouteModel train <routes dir>[,...] <alerts dir> <model dir> from=... until=...\n" +
-      "       SubwayRouteModel evaluate <routes dir>[,...] <alerts dir> <model dir> <results dir> from=... until=..."
-    if (args.length < 4 || !Set("train", "evaluate").contains(args(0))) { System.err.println(usage); sys.exit(1) }
+      "       SubwayRouteModel evaluate <routes dir>[,...] <alerts dir> <model dir> <results dir> from=... until=...\n" +
+      "       SubwayRouteModel lasso <routes dir>[,...] <alerts dir> <results file> from=... until=... validFrom=... validUntil=... groups=..."
+    if (args.length < 4 || !Set("train", "evaluate", "lasso").contains(args(0))) { System.err.println(usage); sys.exit(1) }
     val mode = args(0)
     val routeDirs = args(1).split(",").map(_.trim).filter(_.nonEmpty).toSeq
     val alertsDir = args(2)
@@ -66,9 +77,15 @@ object SubwayRouteModel {
       case Nil => Nil
     }
     val kv = pairs(args.drop(nPos).toList).map(_.split("=", 2)).map(a => a(0) -> a(1)).toMap
-    kv.keys.filterNot(Set("from", "until", "horizonMin", "thresholds"))
+    kv.keys.filterNot(Set("from", "until", "horizonMin", "thresholds", "groups", "historyK", "scored", "policies", "validFrom", "validUntil"))
       .foreach(k => throw new IllegalArgumentException(s"Unknown parameter: $k"))
     require(kv.contains("from") && kv.contains("until"), "from= and until= are required")
+    require(mode == "evaluate" || !kv.contains("scored"), "scored= is for evaluate")
+    require(mode != "evaluate" || !kv.contains("groups"), "evaluate takes the model's own groups (features.json)")
+    require((mode == "lasso") == (kv.contains("validFrom") && kv.contains("validUntil")),
+      "validFrom= and validUntil= are for lasso, which needs them")
+    val asked = FeatureSpec(Subway, ModelInputs.parseGroups(kv.getOrElse("groups", "")),
+      kv.get("historyK").map(_.toDouble).getOrElse(60.0))
     // from=/until= are New York local time on any machine
     java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("America/New_York"))
     def local(s: String) = Timestamp.valueOf(java.time.LocalDateTime.parse(s))
@@ -92,25 +109,46 @@ object SubwayRouteModel {
     val incidentRoutes = alerts.groupBy("incident_id").agg(min("created").as("created"))
       .join(entries.select("incident_id", "route_id").distinct(), "incident_id")
 
-    // Label and left-out flag per tick, in the period
-    val inPeriod = ticksAll.filter(col("time") >= lit(from) && col("time") < lit(until))
-    val soon = col("i.route_id") === col("t.route_id") && col("i.created") > col("t.time") &&
-      col("i.created") <= col("t.time") + expr(s"INTERVAL ${horizonMs / 1000} SECONDS")
-    val inc = incidentRoutes.select(col("route_id"), col("created")).as("i")
-    val labeled = inPeriod.as("t").join(inc, soon, "left_semi").withColumn("label", lit(1.0))
-      .unionByName(inPeriod.as("t").join(inc, soon, "left_anti").withColumn("label", lit(0.0)))
-    val leftOutKeys = labeled.as("l").join(entries.as("e"),
-        col("e.route_id") === col("l.route_id") && col("e.created") <= col("l.time") && col("e.until") > col("l.time"),
-        "left_semi")
-      .select("route_id", "direction", "time").withColumn("left_out", lit(true))
-    val data = labeled.join(leftOutKeys, Seq("route_id", "direction", "time"), "left")
-      .withColumn("left_out", coalesce(col("left_out"), lit(false)))
-      .withColumn("featuresVec", array_to_vector(col("features")))
-      .cache()
-    val trainable = data.filter(!col("left_out"))
-      .select(col("route_id"), col("direction"), col("time"), col("label"), col("score"),
-        col("featuresVec").as("features"), col("features").getItem(1).as("flagged_15"))
-      .cache()
+    // Label and left-out flag per tick in a period; "features" is the vector of base inputs
+    def labeled(from: Timestamp, until: Timestamp): DataFrame = {
+      val inPeriod = ticksAll.filter(col("time") >= lit(from) && col("time") < lit(until))
+      val soon = col("i.route_id") === col("t.route_id") && col("i.created") > col("t.time") &&
+        col("i.created") <= col("t.time") + expr(s"INTERVAL ${horizonMs / 1000} SECONDS")
+      val inc = incidentRoutes.select(col("route_id"), col("created")).as("i")
+      val ticks = inPeriod.as("t").join(inc, soon, "left_semi").withColumn("label", lit(1.0))
+        .unionByName(inPeriod.as("t").join(inc, soon, "left_anti").withColumn("label", lit(0.0)))
+      val leftOutKeys = ticks.as("l").join(entries.as("e"),
+          col("e.route_id") === col("l.route_id") && col("e.created") <= col("l.time") && col("e.until") > col("l.time"),
+          "left_semi")
+        .select("route_id", "direction", "time").withColumn("left_out", lit(true))
+      ticks.join(leftOutKeys, Seq("route_id", "direction", "time"), "left")
+        .withColumn("left_out", coalesce(col("left_out"), lit(false)))
+        .withColumn("key", concat_ws("|", col("route_id"), col("direction")))
+        .withColumn("flagged_15", col("features").getItem(1))
+        .withColumn("features", array_to_vector(col("features")))
+    }
+
+    if (mode == "lasso") {
+      val validUntil = local(kv("validUntil"))
+      val lines = ModelInputs.lassoReport(usable(labeled(from, until), until, horizonMs),
+        usable(labeled(local(kv("validFrom")), validUntil), validUntil, horizonMs), asked)
+      TrainModel.writeLines(args(3), lines)
+      lines.foreach(println)
+      spark.stop()
+      return
+    }
+
+    val recorded = labeled(from, until).cache()
+    // Every tick, for the rules (evaluate), and the ones to learn from or score
+    val (spec, data, trainable, history) =
+      if (mode == "train") {
+        val (d, h) = ModelInputs.forTraining(usable(recorded, until, horizonMs), asked)
+        (asked, recorded, d.cache(), h)
+      } else {
+        val (sp, h) = ModelSpec.read(spark, modelDir, Subway)
+        val d = ModelInputs.forScoring(recorded, sp, h).cache()
+        (sp, d, usable(d, until, horizonMs), None)
+      }
 
     val report = Vector.newBuilder[String]
     val nTicks = data.count()
@@ -129,31 +167,34 @@ object SubwayRouteModel {
         .setSubsamplingRate(0.8).setSeed(42).fit(trainable)
       lr.write.overwrite().save(s"$modelDir/logistic")
       gbt.write.overwrite().save(s"$modelDir/gbt")
+      ModelSpec.write(spark, modelDir, spec, history, ModelInputs.days(trainable))
       report += TrainModel.aucLine("reference, flagged_15 (training rows)", trainable, "flagged_15")
       report += TrainModel.aucLine("logistic (training rows)", lr.transform(trainable))
       report += TrainModel.aucLine("gbt (training rows)", gbt.transform(trainable))
       report += "Logistic regression coefficients (original feature units; correlated features):"
-      RouteFeatures.names.zip(lr.coefficients.toArray).foreach { case (f, c) => report += f"  $f%-21s $c%+.5f" }
+      spec.allNames.zip(lr.coefficients.toArray).foreach { case (f, c) => report += f"  $f%-21s $c%+.5f" }
       report += f"  intercept             ${lr.intercept}%+.5f"
       report += "Gradient-boosted trees, feature importance:"
-      RouteFeatures.names.zip(gbt.featureImportances.toArray).sortBy(-_._2)
+      spec.allNames.zip(gbt.featureImportances.toArray).sortBy(-_._2)
         .foreach { case (f, v) => report += f"  $f%-21s $v%.3f" }
       TrainModel.writeLines(s"$modelDir/train-summary.txt", report.result())
     } else {
       val lr = LogisticRegressionModel.load(s"$modelDir/logistic")
       val gbt = GBTClassificationModel.load(s"$modelDir/gbt")
+      ModelSpec.check(lr.numFeatures, spec, modelDir)
+      ModelSpec.check(gbt.numFeatures, spec, modelDir)
       report += TrainModel.aucLine("reference, flagged_15", trainable, "flagged_15")
       report += TrainModel.aucLine("logistic", lr.transform(trainable))
       report += TrainModel.aucLine("gbt", gbt.transform(trainable))
 
       // Every tick in the period (left-out ones too: they re-arm rules), with each rule's score
       val p1 = vector_to_array(col("probability"))(1)
-      val byLr = lr.transform(data.withColumnRenamed("features", "f_arr").withColumnRenamed("featuresVec", "features"))
+      val byLr = lr.transform(data)
         .select(col("route_id"), col("direction"), col("time"), p1.as("logistic"))
-      val byGbt = gbt.transform(data.withColumnRenamed("features", "f_arr").withColumnRenamed("featuresVec", "features"))
+      val byGbt = gbt.transform(data)
         .select(col("route_id"), col("direction"), col("time"), p1.as("gbt"))
       val scored = data.select(col("route_id"), col("direction"), col("time"), col("left_out"), col("score"),
-          col("features").getItem(1).as("flagged_15"))
+          col("flagged_15"))
         .join(byLr, Seq("route_id", "direction", "time")).join(byGbt, Seq("route_id", "direction", "time"))
         .cache()
       val streamed = scored.filter(col("score") >= 0)
@@ -195,6 +236,20 @@ object SubwayRouteModel {
             r.incidents, r.caught, f4(r.recall), f4(rlo), f4(rhi), f4(r.f1), f4(r.medianLead)).mkString(","))
         }
       } finally w.close()
+      kv.get("policies").foreach { path =>
+        val flags = Seq(1, 2, 3, 5, 8)
+        val rules: Seq[(String, Double, Tick => Boolean)] =
+          flags.map(n => (s"flagged_15>=$n", 0.0, (k: Tick) => k.scores("flagged_15") >= n)) ++
+            (for (m <- Seq("logistic", "gbt"); p <- thresholds; n <- 0 +: flags.init) yield
+              (if (n == 0) m else s"$m&flagged_15>=$n", p,
+                (k: Tick) => k.scores(m) >= p && k.scores("flagged_15") >= n))
+        val lines = for ((name, p, holds) <- rules; repeat <- Seq(false, true)) yield {
+          val x = score(name, p, holds, if (repeat) Some(horizonMs) else None, ticks, incidents,
+            from.getTime, until.getTime, horizonMs)
+          Seq(name, p, repeat, x.scoredAlerts, x.correct, x.incidents, x.caught).mkString(",")
+        }
+        TrainModel.writeLines(path, "rule,threshold,repeat,alerts,hits,events,caught" +: lines)
+      }
       report += "Rule, threshold: alerts, precision (95% interval), recall (95% interval) of new incidents, F1, median lead"
       results.foreach { r =>
         val (plo, phi) = wilson(r.correct, r.scoredAlerts)
@@ -206,6 +261,9 @@ object SubwayRouteModel {
         .maxBy(r => (r.f1, if (r.medianLead.isNaN) Double.MinValue else r.medianLead))
       report += f"Best model by F1 (ties: longer median lead): ${best.rule} at ${best.threshold}%.2f (F1 ${best.f1}%.3f)"
       TrainModel.writeLines(s"$resultsDir/summary.txt", report.result())
+      // Last: the experiment scripts take this folder as the sign that the rest is written
+      kv.get("scored").foreach(path => ModelInputs.writeScored(trainable,
+        Seq("gbt" -> (gbt.transform(_)), "logistic" -> (lr.transform(_))), path))
     }
     report.result().foreach(println)
     spark.stop()
@@ -213,17 +271,16 @@ object SubwayRouteModel {
 
   /** Alerts of one rule, and their precision, recall and lead (see the header). */
   def score(rule: String, t: Double, ticks: Vector[Tick], incidents: Vector[Incident], from: Long, until: Long,
-      horizonMs: Long): Result = {
-    val alerts = ticks.groupBy(_.key).values.flatMap { ts =>
-      var armed = true
-      ts.sortBy(_.time).flatMap { k =>
-        val s = k.scores(rule)
-        if (s >= t) {
-          val fire = armed && !k.leftOut
-          if (fire) armed = false
-          if (fire) Some(k) else None
-        } else { armed = true; None }
-      }
+      horizonMs: Long): Result =
+    score(rule, t, (k: Tick) => k.scores(rule) >= t, None, ticks, incidents, from, until, horizonMs)
+
+  /** The same for any condition, alerting again every `repeatMs` while it holds (None: once). */
+  def score(rule: String, t: Double, holds: Tick => Boolean, repeatMs: Option[Long], ticks: Vector[Tick],
+      incidents: Vector[Incident], from: Long, until: Long, horizonMs: Long): Result = {
+    val alerts = ticks.groupBy(_.key).values.flatMap { unsorted =>
+      val ts = unsorted.sortBy(_.time)
+      AlertPolicy.fires(ts.map(k => AlertPolicy.Step(k.time, holds(k), canFire = !k.leftOut)), repeatMs,
+        armedAtStart = true).map(ts)
     }.toVector
     val scoredAlerts = alerts.filter(a => a.time >= from && a.time <= until - horizonMs)
     val correct = scoredAlerts.count(a => incidents.exists(i => i.routes(a.route) && i.created > a.time &&
